@@ -1,6 +1,4 @@
-import 'dart:async';
-
-import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,161 +7,140 @@ class DeviceLocationResult {
   const DeviceLocationResult({
     this.coords,
     this.errorMessage,
+    this.permissionDeniedForever = false,
+    this.serviceDisabled = false,
   });
 
   final LatLng? coords;
   final String? errorMessage;
+  final bool permissionDeniedForever;
+  final bool serviceDisabled;
 
-  bool get hasCoords => coords != null;
+  bool get isSuccess => coords != null;
 }
 
 class DeviceLocationService {
-  DeviceLocationService._();
+  static const String _prefLat = 'device_last_lat';
+  static const String _prefLng = 'device_last_lng';
+  static const String _prefCity = 'device_last_city';
 
-  static const _kLatKey = 'device_last_lat';
-  static const _kLngKey = 'device_last_lng';
-  static const _kCityKey = 'device_last_city';
+  static LatLng? _memoryCoords;
+  static String? _memoryCity;
 
-  static LatLng? _cachedCoords;
-  static String? _cachedCity;
+  static LatLng? get cachedCoords => _memoryCoords;
+  static String? get cachedCity => _memoryCity;
 
-  static LatLng? get cachedCoords => _cachedCoords;
-  static String? get cachedCity => _cachedCity;
-
-  /// Carga las últimas coordenadas y ciudad guardadas en el dispositivo.
   static Future<LatLng?> loadSavedCoords() async {
+    if (_memoryCoords != null) return _memoryCoords;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final city = prefs.getString(_kCityKey);
-      if (city != null && city.trim().isNotEmpty) {
-        _cachedCity = city.trim();
-      }
-
-      final lat = prefs.getDouble(_kLatKey);
-      final lng = prefs.getDouble(_kLngKey);
+      final lat = prefs.getDouble(_prefLat);
+      final lng = prefs.getDouble(_prefLng);
+      _memoryCity = prefs.getString(_prefCity);
       if (lat != null && lng != null) {
-        _cachedCoords = LatLng(lat, lng);
+        _memoryCoords = LatLng(lat, lng);
+        return _memoryCoords;
       }
-    } catch (_) {
-      // Ignorar errores de almacenamiento (por ejemplo en pruebas unitarias).
-    }
-    return _cachedCoords;
+    } catch (_) {}
+    return null;
   }
 
-  /// Guarda las coordenadas más recientes en memoria y en SharedPreferences.
-  static Future<void> saveCoords(LatLng coords) async {
-    _cachedCoords = coords;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(_kLatKey, coords.latitude);
-      await prefs.setDouble(_kLngKey, coords.longitude);
-    } catch (_) {
-      // Ignorar errores de almacenamiento.
-    }
-  }
-
-  /// Guarda el nombre de la ciudad detectada para priorizar búsquedas locales.
   static Future<void> saveCityHint(String? city) async {
-    final trimmed = city?.trim();
-    if (trimmed == null || trimmed.isEmpty) return;
-    _cachedCity = trimmed;
+    final cleaned = city?.trim();
+    if (cleaned == null || cleaned.isEmpty) return;
+    _memoryCity = cleaned;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kCityKey, trimmed);
-    } catch (_) {
-      // Ignorar errores de almacenamiento.
-    }
+      await prefs.setString(_prefCity, cleaned);
+    } catch (_) {}
   }
 
-  /// Obtiene la ubicación actual del dispositivo mediante GPS/red.
+  static Future<void> _saveCoords(LatLng coords) async {
+    _memoryCoords = coords;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_prefLat, coords.latitude);
+      await prefs.setDouble(_prefLng, coords.longitude);
+    } catch (_) {}
+  }
+
+  /// Obtiene la ubicación actual del dispositivo.
+  /// Si [requestPermission] es false, solo usa la ubicación si ya existe permiso.
   static Future<DeviceLocationResult> getCurrentLocation({
     bool requestPermission = true,
   }) async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        final fallback = _cachedCoords ?? await loadSavedCoords();
-        return DeviceLocationResult(
-          coords: fallback,
+        return const DeviceLocationResult(
+          serviceDisabled: true,
           errorMessage:
-              'Activa el GPS / ubicación del dispositivo para detectar tu posición actual.',
+              'Activa los servicios de ubicación (GPS) del dispositivo para centrar el mapa donde estás.',
         );
       }
 
       var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        if (!requestPermission) {
-          final fallback = _cachedCoords ?? await loadSavedCoords();
-          return DeviceLocationResult(
-            coords: fallback,
-            errorMessage: 'Permiso de ubicación pendiente.',
-          );
-        }
+      if (permission == LocationPermission.denied && requestPermission) {
         permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) {
-          final fallback = _cachedCoords ?? await loadSavedCoords();
-          return DeviceLocationResult(
-            coords: fallback,
-            errorMessage:
-                'Permiso de ubicación denegado. Puedes seleccionar el punto manualmente en el mapa.',
-          );
-        }
       }
 
-      if (permission == LocationPermission.deniedForever) {
-        final fallback = _cachedCoords ?? await loadSavedCoords();
-        return DeviceLocationResult(
-          coords: fallback,
+      if (permission == LocationPermission.denied) {
+        return const DeviceLocationResult(
           errorMessage:
-              'El permiso de ubicación está bloqueado. Actívalo en los ajustes del teléfono.',
+              'Permiso de ubicación denegado. Actívalo para centrar el mapa en tu posición actual.',
         );
       }
 
+      if (permission == LocationPermission.deniedForever) {
+        return const DeviceLocationResult(
+          permissionDeniedForever: true,
+          errorMessage:
+              'El permiso de ubicación está bloqueado en Ajustes. Habilítalo para usar tu ubicación actual.',
+        );
+      }
+
+      // Intentar obtener posición precisa actual; si expira el timeout, caer a última conocida.
       Position? position;
       try {
         position = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 12),
+            timeLimit: Duration(seconds: 10),
           ),
         );
-      } on TimeoutException {
-        position = await Geolocator.getLastKnownPosition();
       } catch (_) {
-        position = await Geolocator.getLastKnownPosition();
+        if (!kIsWeb) {
+          position = await Geolocator.getLastKnownPosition();
+        }
       }
 
-      if (position != null) {
-        final coords = LatLng(position.latitude, position.longitude);
-        await saveCoords(coords);
-        return DeviceLocationResult(coords: coords);
+      if (position == null) {
+        return const DeviceLocationResult(
+          errorMessage:
+              'No se pudo obtener señal GPS en este momento. Intenta de nuevo en unos segundos.',
+        );
       }
 
-      final fallback = _cachedCoords ?? await loadSavedCoords();
-      return DeviceLocationResult(
-        coords: fallback,
-        errorMessage:
-            'No se pudo obtener una señal de ubicación precisa en este momento.',
-      );
-    } on MissingPluginException {
-      final fallback = _cachedCoords ?? await loadSavedCoords();
-      return DeviceLocationResult(
-        coords: fallback,
-        errorMessage: 'Servicio de ubicación no disponible en este entorno.',
-      );
-    } on PlatformException catch (e) {
-      final fallback = _cachedCoords ?? await loadSavedCoords();
-      return DeviceLocationResult(
-        coords: fallback,
-        errorMessage:
-            e.message ?? 'No se pudo obtener la ubicación del dispositivo.',
-      );
+      final coords = LatLng(position.latitude, position.longitude);
+      await _saveCoords(coords);
+      return DeviceLocationResult(coords: coords);
     } catch (_) {
-      final fallback = _cachedCoords ?? await loadSavedCoords();
-      return DeviceLocationResult(
-        coords: fallback,
-        errorMessage: 'No se pudo obtener la ubicación actual.',
+      // En tests o plataformas sin plugin nativo, degradar silenciosamente.
+      return const DeviceLocationResult(
+        errorMessage: 'Ubicación GPS no disponible en este dispositivo.',
       );
     }
+  }
+
+  static Future<void> openAppLocationSettings() async {
+    try {
+      await Geolocator.openAppSettings();
+    } catch (_) {}
+  }
+
+  static Future<void> openDeviceLocationSettings() async {
+    try {
+      await Geolocator.openLocationSettings();
+    } catch (_) {}
   }
 }
