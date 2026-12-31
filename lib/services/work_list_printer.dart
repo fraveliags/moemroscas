@@ -66,6 +66,10 @@ class RoscaTrabajoTicket {
 
   String get ticketKey => '$pedidoId#$indiceEnPedido';
 
+  List<String> get rellenosSeparados => PedidoItem.parseRellenos(rellenoNombre);
+
+  bool get esCombinada => rellenosSeparados.length >= 2;
+
   /// URL lista para codificarse como código QR y abrir Google Maps en el celular.
   /// Devuelve `null` para pedidos que recogen en tienda o sin datos de ubicación.
   String? get googleMapsQrUrl {
@@ -458,13 +462,33 @@ class WorkListPrinter {
                 ),
               ),
               pw.SizedBox(height: 2),
-              pw.Text(
-                safe('RELLENO: ${t.rellenoNombre}'),
-                style: pw.TextStyle(
-                  fontSize: 10,
-                  fontWeight: pw.FontWeight.bold,
+              if (t.esCombinada) ...[
+                pw.Text(
+                  safe('RELLENO: COMBINADA (${t.rellenosSeparados.length})'),
+                  style: pw.TextStyle(
+                    fontSize: 10,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
                 ),
-              ),
+                for (int i = 0; i < t.rellenosSeparados.length; i++)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(left: 6, top: 1),
+                    child: pw.Text(
+                      safe('${i + 1}) ${t.rellenosSeparados[i]}'),
+                      style: pw.TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                  ),
+              ] else
+                pw.Text(
+                  safe('RELLENO: ${t.rellenoNombre}'),
+                  style: pw.TextStyle(
+                    fontSize: 10,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
               if (t.notasRosca != null && t.notasRosca!.trim().isNotEmpty) ...[
                 pw.SizedBox(height: 3),
                 pw.Text(
@@ -600,15 +624,40 @@ class WorkListPrinter {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          pw.Text(
-                            safe(
-                              'TAMAÑO: ${t.tamanoNombre.toUpperCase()}   |   RELLENO: ${t.rellenoNombre}',
+                          if (t.esCombinada) ...[
+                            pw.Text(
+                              safe(
+                                'TAMAÑO: ${t.tamanoNombre.toUpperCase()}   |   RELLENO: COMBINADA (${t.rellenosSeparados.length})',
+                              ),
+                              style: pw.TextStyle(
+                                fontSize: 11,
+                                fontWeight: pw.FontWeight.bold,
+                              ),
                             ),
-                            style: pw.TextStyle(
-                              fontSize: 11,
-                              fontWeight: pw.FontWeight.bold,
+                            pw.SizedBox(height: 2),
+                            pw.Text(
+                              safe(
+                                t.rellenosSeparados
+                                    .asMap()
+                                    .entries
+                                    .map((e) => 'Relleno ${e.key + 1}: ${e.value}')
+                                    .join('   |   '),
+                              ),
+                              style: pw.TextStyle(
+                                fontSize: 10,
+                                fontWeight: pw.FontWeight.bold,
+                              ),
                             ),
-                          ),
+                          ] else
+                            pw.Text(
+                              safe(
+                                'TAMAÑO: ${t.tamanoNombre.toUpperCase()}   |   RELLENO: ${t.rellenoNombre}',
+                              ),
+                              style: pw.TextStyle(
+                                fontSize: 11,
+                                fontWeight: pw.FontWeight.bold,
+                              ),
+                            ),
                           if (t.notasRosca != null &&
                               t.notasRosca!.trim().isNotEmpty) ...[
                             pw.SizedBox(height: 3),

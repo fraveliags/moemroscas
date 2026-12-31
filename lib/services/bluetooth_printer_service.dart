@@ -213,7 +213,18 @@ class EscPosTicketBuilder {
     out.addAll(_cmdSizeDoubleHeight);
     _addWrapped(out, 'TAMANO: ${t.tamanoNombre.toUpperCase()}', cols);
     out.addAll(_cmdSizeNormal);
-    _addWrapped(out, 'RELLENO: ${t.rellenoNombre}', cols);
+    if (t.esCombinada) {
+      _addWrapped(
+        out,
+        'RELLENO: COMBINADA (${t.rellenosSeparados.length})',
+        cols,
+      );
+      for (int i = 0; i < t.rellenosSeparados.length; i++) {
+        _addWrapped(out, '  ${i + 1}) ${t.rellenosSeparados[i]}', cols);
+      }
+    } else {
+      _addWrapped(out, 'RELLENO: ${t.rellenoNombre}', cols);
+    }
     out.addAll(_cmdBoldOff);
 
     if (t.notasRosca != null && t.notasRosca!.trim().isNotEmpty) {

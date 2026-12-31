@@ -199,6 +199,30 @@ class PedidoItem {
   final double comisionTotal;
   final String? notasItem;
 
+  static const String combinadaPrefix = 'Combinada: ';
+
+  static String buildCombinadaLabel(String relleno1, String relleno2) {
+    return '$combinadaPrefix${relleno1.trim()} + ${relleno2.trim()}';
+  }
+
+  static List<String> parseRellenos(String rellenoNombre) {
+    final trimmed = rellenoNombre.trim();
+    if (!trimmed.toLowerCase().startsWith('combinada:')) {
+      return [trimmed];
+    }
+    final body = trimmed.substring('combinada:'.length).trim();
+    final parts = body
+        .split(RegExp(r'\s*\+\s*'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return parts.length >= 2 ? parts : [trimmed];
+  }
+
+  bool get esCombinada => parseRellenos(rellenoNombre).length >= 2;
+
+  List<String> get rellenosSeparados => parseRellenos(rellenoNombre);
+
   double get gananciaEstimada => subtotal - costoTotal - comisionTotal;
 
   factory PedidoItem.fromJson(Map<String, dynamic> json) {

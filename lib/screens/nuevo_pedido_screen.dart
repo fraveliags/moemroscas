@@ -49,9 +49,21 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   bool _loadingCatalog = true;
   String? _catalogError;
 
+  static const String _customRellenoValue = '__custom__';
+
   // Constructor de ítem actual
   TamanoRosca? _selectedTamano;
   TipoRelleno? _selectedRelleno;
+  bool _esCombinada = false;
+  String? _combinadoRelleno1Key;
+  String? _combinadoRelleno2Key;
+  bool _precioExtraCombinadoEditado = false;
+  final TextEditingController _combinadoRelleno1CustomCtrl =
+      TextEditingController();
+  final TextEditingController _combinadoRelleno2CustomCtrl =
+      TextEditingController();
+  final TextEditingController _precioExtraCombinadoCtrl =
+      TextEditingController(text: '0');
   Vendedor? _selectedVendedor;
   int _cantidadActual = 1;
   final TextEditingController _notasItemCtrl = TextEditingController();
@@ -116,6 +128,9 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   @override
   void dispose() {
     _addressSearchDebounce?.cancel();
+    _combinadoRelleno1CustomCtrl.dispose();
+    _combinadoRelleno2CustomCtrl.dispose();
+    _precioExtraCombinadoCtrl.dispose();
     _notasItemCtrl.dispose();
     _clienteNombreCtrl.dispose();
     _clienteTelefonoCtrl.dispose();
@@ -155,6 +170,16 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
         _selectedRelleno = rellenos.any((r) => r.id == _selectedRelleno?.id)
             ? rellenos.firstWhere((r) => r.id == _selectedRelleno?.id)
             : (rellenos.isNotEmpty ? rellenos.first : null);
+        if (_combinadoRelleno1Key != null &&
+            _combinadoRelleno1Key != _customRellenoValue &&
+            !rellenos.any((r) => r.id == _combinadoRelleno1Key)) {
+          _combinadoRelleno1Key = null;
+        }
+        if (_combinadoRelleno2Key != null &&
+            _combinadoRelleno2Key != _customRellenoValue &&
+            !rellenos.any((r) => r.id == _combinadoRelleno2Key)) {
+          _combinadoRelleno2Key = null;
+        }
         _selectedVendedor = vendedores.any((v) => v.id == _selectedVendedor?.id)
             ? vendedores.firstWhere((v) => v.id == _selectedVendedor?.id)
             : null;
@@ -181,9 +206,77 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   double _costoCompraPara(String tamanoId) =>
       _resumenInventario?.costoPromedioParaTamano(tamanoId) ?? 0;
 
+  TipoRelleno? _rellenoByKey(String? key) {
+    if (key == null || key == _customRellenoValue) return null;
+    for (final r in _rellenos) {
+      if (r.id == key) return r;
+    }
+    return null;
+  }
+
+  String _formatEditableMoney(double value) {
+    if (value == value.roundToDouble()) {
+      return value.toInt().toString();
+    }
+    return value.toStringAsFixed(2);
+  }
+
+  double get _precioExtraCombinadoValor {
+    final parsed = double.tryParse(
+          _precioExtraCombinadoCtrl.text.trim().replaceAll(',', '.'),
+        ) ??
+        0;
+    return parsed < 0 ? 0 : parsed;
+  }
+
+  void _syncPrecioExtraCombinadoSugerido() {
+    if (_precioExtraCombinadoEditado) return;
+    final extra1 = _rellenoByKey(_combinadoRelleno1Key)?.precioExtra ?? 0;
+    final extra2 = _rellenoByKey(_combinadoRelleno2Key)?.precioExtra ?? 0;
+    final sugerido = extra1 >= extra2 ? extra1 : extra2;
+    _precioExtraCombinadoCtrl.text = _formatEditableMoney(sugerido);
+  }
+
+  void _activarCombinada() {
+    setState(() {
+      _esCombinada = true;
+      final conSabor = _rellenos.where((r) => r.precioExtra > 0).toList();
+      final fuente = conSabor.isNotEmpty ? conSabor : _rellenos;
+
+      _combinadoRelleno1Key ??=
+          fuente.isNotEmpty ? fuente.first.id : _customRellenoValue;
+      if (_combinadoRelleno2Key == null) {
+        if (fuente.length >= 2) {
+          _combinadoRelleno2Key = fuente[1].id;
+        } else if (_rellenos.length >= 2) {
+          final otro = _rellenos.firstWhere(
+            (r) => r.id != _combinadoRelleno1Key,
+            orElse: () => _rellenos.first,
+          );
+          _combinadoRelleno2Key = otro.id;
+        } else {
+          _combinadoRelleno2Key = _customRellenoValue;
+        }
+      }
+      _syncPrecioExtraCombinadoSugerido();
+    });
+  }
+
+  String _nombreRellenoCombinado(
+    String? key,
+    TextEditingController customCtrl,
+  ) {
+    if (key == _customRellenoValue) {
+      return customCtrl.text.trim();
+    }
+    return _rellenoByKey(key)?.nombre.trim() ?? '';
+  }
+
   double get _precioUnitarioActual {
     final base = _selectedTamano?.precioBase ?? 0;
-    final extra = _selectedRelleno?.precioExtra ?? 0;
+    final extra = _esCombinada
+        ? _precioExtraCombinadoValor
+        : (_selectedRelleno?.precioExtra ?? 0);
     return base + extra;
   }
 
@@ -250,8 +343,38 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       return;
     }
 
-    final relleno = _selectedRelleno;
-    final precioUnitario = tamano.precioBase + (relleno?.precioExtra ?? 0);
+    String? rellenoId;
+    String rellenoNombre;
+    double extraRelleno;
+
+    if (_esCombinada) {
+      final nombre1 = _nombreRellenoCombinado(
+        _combinadoRelleno1Key,
+        _combinadoRelleno1CustomCtrl,
+      );
+      final nombre2 = _nombreRellenoCombinado(
+        _combinadoRelleno2Key,
+        _combinadoRelleno2CustomCtrl,
+      );
+      if (nombre1.isEmpty || nombre2.isEmpty) {
+        showAppSnackBar(
+          context,
+          'Captura los dos rellenos para la rosca combinada.',
+          isError: true,
+        );
+        return;
+      }
+      rellenoId = null;
+      rellenoNombre = PedidoItem.buildCombinadaLabel(nombre1, nombre2);
+      extraRelleno = _precioExtraCombinadoValor;
+    } else {
+      final relleno = _selectedRelleno;
+      rellenoId = relleno?.id;
+      rellenoNombre = relleno?.nombre ?? 'Sin relleno (Tradicional)';
+      extraRelleno = relleno?.precioExtra ?? 0;
+    }
+
+    final precioUnitario = tamano.precioBase + extraRelleno;
     final subtotal = precioUnitario * _cantidadActual;
     final costoUnitario = _costoCompraPara(tamano.id);
     final costoTotal = costoUnitario * _cantidadActual;
@@ -262,9 +385,9 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       _items.add(
         PedidoItem(
           tamanoId: tamano.id,
-          rellenoId: relleno?.id,
+          rellenoId: rellenoId,
           tamanoNombre: tamano.nombre,
-          rellenoNombre: relleno?.nombre ?? 'Sin relleno (Tradicional)',
+          rellenoNombre: rellenoNombre,
           precioUnitario: precioUnitario,
           costoUnitario: costoUnitario,
           comisionUnitaria: comisionUnitaria,
@@ -667,6 +790,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
         _anticipoCtrl.text = '0';
         _notasPedidoCtrl.clear();
         _notasItemCtrl.clear();
+        _esCombinada = false;
+        _combinadoRelleno1Key = null;
+        _combinadoRelleno2Key = null;
+        _combinadoRelleno1CustomCtrl.clear();
+        _combinadoRelleno2CustomCtrl.clear();
+        _precioExtraCombinadoCtrl.text = '0';
+        _precioExtraCombinadoEditado = false;
         _selectedVendedor = null;
         _tipoEntrega = TipoEntrega.recogeTienda;
         _fechaEntrega = _defaultDeliveryDateTime();
@@ -897,37 +1027,201 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                     runSpacing: 8,
                     children: [
                       if (_rellenos.isEmpty)
-                        const ChoiceChip(
-                          selected: true,
-                          label: Text(
+                        ChoiceChip(
+                          selected: !_esCombinada,
+                          label: const Text(
                             'Sin relleno (Tradicional) · \$0.00',
                             overflow: TextOverflow.ellipsis,
                           ),
-                          onSelected: null,
+                          onSelected: (_) =>
+                              setState(() => _esCombinada = false),
                         )
                       else ...[
                         ..._rellenos.map((relleno) {
-                          final selected = _selectedRelleno?.id == relleno.id;
+                          final selected =
+                              !_esCombinada && _selectedRelleno?.id == relleno.id;
                           final extraText = relleno.precioExtra == 0
                               ? 'Incluido'
                               : '+${AppFormatters.currency(relleno.precioExtra)}';
                           return ChoiceChip(
                             selected: selected,
                             label: Text('${relleno.nombre} ($extraText)'),
-                            onSelected: (_) =>
-                                setState(() => _selectedRelleno = relleno),
+                            onSelected: (_) => setState(() {
+                              _esCombinada = false;
+                              _selectedRelleno = relleno;
+                            }),
                           );
                         }),
                         if (_rellenos.every((r) => r.precioExtra > 0))
                           ChoiceChip(
-                            selected: _selectedRelleno == null,
+                            selected: !_esCombinada && _selectedRelleno == null,
                             label: const Text('Sin relleno (Tradicional)'),
-                            onSelected: (_) =>
-                                setState(() => _selectedRelleno = null),
+                            onSelected: (_) => setState(() {
+                              _esCombinada = false;
+                              _selectedRelleno = null;
+                            }),
                           ),
                       ],
+                      ChoiceChip(
+                        key: const Key('relleno_combinada_chip'),
+                        selected: _esCombinada,
+                        avatar: Icon(
+                          Icons.call_split_rounded,
+                          size: 16,
+                          color: _esCombinada
+                              ? AppTheme.deepCocoa
+                              : AppTheme.primaryGold,
+                        ),
+                        label: const Text('Combinada (2 rellenos)'),
+                        onSelected: (_) => _activarCombinada(),
+                      ),
                     ],
                   ),
+                  if (_esCombinada) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppTheme.warmCream,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppTheme.primaryGold.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(
+                                Icons.call_split_rounded,
+                                size: 17,
+                                color: AppTheme.primaryGold,
+                              ),
+                              SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Selecciona o captura los 2 rellenos',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.deepCocoa,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          DropdownButtonFormField<String>(
+                            key: const Key('combinada_relleno_1_dropdown'),
+                            initialValue: _combinadoRelleno1Key,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Relleno 1 (mitad 1) *',
+                              prefixIcon: Icon(Icons.looks_one_outlined),
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final r in _rellenos)
+                                DropdownMenuItem(
+                                  value: r.id,
+                                  child: Text(
+                                    r.precioExtra == 0
+                                        ? '${r.nombre} (Incluido)'
+                                        : '${r.nombre} (+${AppFormatters.currency(r.precioExtra)})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              const DropdownMenuItem(
+                                value: _customRellenoValue,
+                                child: Text('Otro relleno (escribir)...'),
+                              ),
+                            ],
+                            onChanged: (val) => setState(() {
+                              _combinadoRelleno1Key = val;
+                              _syncPrecioExtraCombinadoSugerido();
+                            }),
+                          ),
+                          if (_combinadoRelleno1Key == _customRellenoValue) ...[
+                            const SizedBox(height: 8),
+                            TextFormField(
+                              key: const Key('combinada_relleno_1_custom'),
+                              controller: _combinadoRelleno1CustomCtrl,
+                              textCapitalization: TextCapitalization.sentences,
+                              decoration: const InputDecoration(
+                                labelText: 'Escribe el relleno 1 *',
+                                hintText: 'Ej. Cajeta, Zarzamora, Lotus',
+                                isDense: true,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          DropdownButtonFormField<String>(
+                            key: const Key('combinada_relleno_2_dropdown'),
+                            initialValue: _combinadoRelleno2Key,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Relleno 2 (mitad 2) *',
+                              prefixIcon: Icon(Icons.looks_two_outlined),
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final r in _rellenos)
+                                DropdownMenuItem(
+                                  value: r.id,
+                                  child: Text(
+                                    r.precioExtra == 0
+                                        ? '${r.nombre} (Incluido)'
+                                        : '${r.nombre} (+${AppFormatters.currency(r.precioExtra)})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              const DropdownMenuItem(
+                                value: _customRellenoValue,
+                                child: Text('Otro relleno (escribir)...'),
+                              ),
+                            ],
+                            onChanged: (val) => setState(() {
+                              _combinadoRelleno2Key = val;
+                              _syncPrecioExtraCombinadoSugerido();
+                            }),
+                          ),
+                          if (_combinadoRelleno2Key == _customRellenoValue) ...[
+                            const SizedBox(height: 8),
+                            TextFormField(
+                              key: const Key('combinada_relleno_2_custom'),
+                              controller: _combinadoRelleno2CustomCtrl,
+                              textCapitalization: TextCapitalization.sentences,
+                              decoration: const InputDecoration(
+                                labelText: 'Escribe el relleno 2 *',
+                                hintText: 'Ej. Queso crema, Crema pastelera',
+                                isDense: true,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          TextFormField(
+                            key: const Key('combinada_precio_extra_field'),
+                            controller: _precioExtraCombinadoCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            onChanged: (_) => setState(() {
+                              _precioExtraCombinadoEditado = true;
+                            }),
+                            decoration: InputDecoration(
+                              labelText: 'Precio extra combinado (MXN)',
+                              prefixText: '\$ ',
+                              prefixIcon: const Icon(Icons.attach_money),
+                              isDense: true,
+                              helperText:
+                                  'Editable · Precio unitario total: ${AppFormatters.currency(_precioUnitarioActual)}',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Row(
                     children: [

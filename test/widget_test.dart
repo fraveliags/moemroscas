@@ -1212,4 +1212,127 @@ void main() {
       expect(find.text('Stock'), findsNothing);
     },
   );
+
+  testWidgets(
+    'Rosca combinada: captura de dos rellenos, precio extra editable e impresión en tickets',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repo = InMemoryRoscaRepository(seedInitialData: true);
+      await tester.pumpWidget(MoemRoscasApp(repository: repo));
+      await tester.pumpAndSettle();
+
+      // 1. Ir a Pedido y activar Combinada (2 rellenos)
+      await tester.tap(find.text('Pedido'));
+      await tester.pumpAndSettle();
+
+      final combinadaChip = find.byKey(const Key('relleno_combinada_chip'));
+      await tester.ensureVisible(combinadaChip);
+      await tester.pumpAndSettle();
+      await tester.tap(combinadaChip);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Selecciona o captura los 2 rellenos'), findsOneWidget);
+      expect(
+        find.byKey(const Key('combinada_relleno_1_dropdown')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('combinada_relleno_2_dropdown')),
+        findsOneWidget,
+      );
+
+      // Editar el precio extra combinado a $95
+      final extraField = find.byKey(const Key('combinada_precio_extra_field'));
+      await tester.ensureVisible(extraField);
+      await tester.pumpAndSettle();
+      await tester.enterText(extraField, '95');
+      await tester.pumpAndSettle();
+
+      // Agregar rosca combinada al pedido
+      final agregarBtn = find.text('Agregar rosca al pedido');
+      await tester.ensureVisible(agregarBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(agregarBtn);
+      await tester.pumpAndSettle();
+
+      // Debe aparecer en el carrito con etiqueta Combinada: <R1> + <R2>
+      expect(find.textContaining('Combinada:'), findsWidgets);
+
+      // Llenar cliente y registrar pedido
+      final nombreField = find.widgetWithText(
+        TextFormField,
+        'Nombre del cliente *',
+      );
+      await tester.ensureVisible(nombreField);
+      await tester.pumpAndSettle();
+      await tester.enterText(nombreField, 'Mariana Soto');
+
+      await tester.drag(
+        find.byKey(const Key('nuevo_pedido_scroll')),
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('nuevo_pedido_scroll')),
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Registrar pedido'));
+      await tester.pumpAndSettle();
+
+      // 2. Verificar pedido guardado con dos rellenos y precio base + $95
+      final pedidos = await repo.fetchPedidos();
+      final pedido = pedidos.firstWhere(
+        (p) => p.clienteNombre == 'Mariana Soto',
+      );
+      expect(pedido.items.length, 1);
+      final item = pedido.items.first;
+      expect(item.esCombinada, isTrue);
+      expect(item.rellenosSeparados.length, 2);
+      expect(item.rellenoNombre, startsWith('Combinada: '));
+      expect(item.rellenoNombre, contains(' + '));
+      // Primer tamaño seed (Individual) cuesta $65 + $95 extra combinado = $160
+      expect(item.precioUnitario, 160);
+
+      // 3. Verificar impresión Bluetooth ESC/POS y PDF con los dos rellenos
+      final tickets = WorkListPrinter.expandToRoscaTickets([pedido]);
+      expect(tickets.length, 1);
+      final ticket = tickets.first;
+      expect(ticket.esCombinada, isTrue);
+      expect(ticket.rellenosSeparados.length, 2);
+
+      final escPosText = String.fromCharCodes(
+        EscPosTicketBuilder.buildRoscaTicket(
+          ticket,
+          width: AnchoPapelTermico.mm80,
+        ),
+      );
+      expect(escPosText, contains('RELLENO: COMBINADA (2)'));
+      expect(escPosText, contains('1) ${ticket.rellenosSeparados[0]}'));
+      expect(escPosText, contains('2) ${ticket.rellenosSeparados[1]}'));
+
+      final pdfTicket = await WorkListPrinter.buildPdf(
+        tickets: tickets,
+        formato: FormatoImpresion.ticket80mm,
+        horaInicio: const TimeOfDay(hour: 0, minute: 0),
+        horaFin: const TimeOfDay(hour: 23, minute: 59),
+        allowNetworkFonts: false,
+      );
+      expect(pdfTicket.length, greaterThan(500));
+      expect(String.fromCharCodes(pdfTicket.take(4)), '%PDF');
+
+      final pdfCarta = await WorkListPrinter.buildPdf(
+        tickets: tickets,
+        formato: FormatoImpresion.listaCarta,
+        horaInicio: const TimeOfDay(hour: 0, minute: 0),
+        horaFin: const TimeOfDay(hour: 23, minute: 59),
+        allowNetworkFonts: false,
+      );
+      expect(pdfCarta.length, greaterThan(500));
+      expect(String.fromCharCodes(pdfCarta.take(4)), '%PDF');
+    },
+  );
 }
