@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:moemroscas/config/app_security.dart';
 import 'package:moemroscas/main.dart';
 import 'package:moemroscas/models/compra_inventario.dart';
 import 'package:moemroscas/models/pedido.dart';
@@ -206,10 +207,17 @@ void main() {
       expect(find.textContaining('Sin disponibilidad'), findsOneWidget);
       expect(find.text('Sin stock disponible'), findsOneWidget);
 
-      // 2. Ir a Inventario y cargar compra de 5 roscas (toma $200 del tamaño y Panaderia Yolis por default)
+      // 2. Ir a Inventario, desbloquear con clave y cargar compra de 5 roscas
       await tester.tap(find.text('Inventario'));
       await tester.pumpAndSettle();
       expect(find.text('Inventario y Ganancias'), findsOneWidget);
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        AppSecurity.inventarioPin,
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
+      await tester.pumpAndSettle();
       expect(find.text('Sin stock (0)'), findsOneWidget);
 
       await tester.tap(find.text('Cargar compra'));
@@ -265,7 +273,7 @@ void main() {
       expect(resumen.gananciaNetaVsInversion, -300);
       expect(resumen.valorInventarioActual, 600);
 
-      // 6. Revisar vista de Ganancias en UI
+      // 6. Revisar vista de Ganancias en UI (ya está desbloqueado Inventario)
       await tester.tap(find.byTooltip('Actualizar'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Ganancias'));
@@ -525,6 +533,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Inventario'));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        AppSecurity.inventarioPin,
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Ganancias'));
       await tester.pumpAndSettle();
 
@@ -599,8 +613,14 @@ void main() {
       await tester.pumpWidget(MoemRoscasApp(repository: repo));
       await tester.pumpAndSettle();
 
-      // 1. Ir a Inventario -> Insumos y registrar gasto de $195
+      // 1. Ir a Inventario, desbloquear, entrar a Insumos y registrar gasto de $195
       await tester.tap(find.text('Inventario'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        AppSecurity.inventarioPin,
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Insumos'));
       await tester.pumpAndSettle();
@@ -1116,6 +1136,80 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 pedido(s) · 1 rosca(s) a imprimir'), findsOneWidget);
       expect(find.text('Imprimir (1)'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Inventario: protege todo el módulo con clave y bloquea al salir o pulsar candado',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repo = InMemoryRoscaRepository(seedInitialData: true);
+      await tester.pumpWidget(MoemRoscasApp(repository: repo));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Inventario'));
+      await tester.pumpAndSettle();
+
+      // Bloqueado inicialmente: no se ven pestañas ni botón de cargar compra
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      expect(find.text('Stock'), findsNothing);
+      expect(find.text('Compras'), findsNothing);
+      expect(find.text('Insumos'), findsNothing);
+      expect(find.text('Ganancias'), findsNothing);
+      expect(find.text('Cargar compra'), findsNothing);
+
+      // Clave incorrecta
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        '0000',
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
+      await tester.pumpAndSettle();
+      expect(find.text('Clave incorrecta. Intenta de nuevo.'), findsOneWidget);
+      expect(find.text('Stock'), findsNothing);
+
+      // Clave correcta: desbloquea todas las pestañas de Inventario
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        AppSecurity.inventarioPin,
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stock'), findsOneWidget);
+      expect(find.text('Compras'), findsOneWidget);
+      expect(find.text('Insumos'), findsOneWidget);
+      expect(find.text('Ganancias'), findsOneWidget);
+      expect(find.text('Cargar compra'), findsOneWidget);
+
+      // Cambiar entre pestañas internas mantiene desbloqueado
+      await tester.tap(find.text('Ganancias'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ganancia real de la venta'), findsOneWidget);
+
+      // Bloqueo manual con el candado en AppBar
+      await tester.tap(find.byTooltip('Bloquear inventario'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      expect(find.text('Stock'), findsNothing);
+
+      // Volver a desbloquear y verificar bloqueo automático al salir del módulo
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        AppSecurity.inventarioPin,
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stock'), findsOneWidget);
+
+      await tester.tap(find.text('Seguimiento'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Inventario'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      expect(find.text('Stock'), findsNothing);
     },
   );
 }

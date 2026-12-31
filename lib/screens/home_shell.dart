@@ -181,6 +181,7 @@ class _HomeShellState extends State<HomeShell> {
           InventarioScreen(
             repository: widget.repository,
             refreshVersion: _inventoryVersion,
+            isActive: _selectedIndex == 2,
             onInventoryChanged: _handleInventoryChanged,
           ),
           VendedoresScreen(
