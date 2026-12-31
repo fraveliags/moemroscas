@@ -1,6 +1,7 @@
 import 'gasto_insumo.dart';
 import 'pedido.dart';
 import 'tamano_rosca.dart';
+import 'vendedor.dart';
 
 class CompraInventario {
   static const String defaultProveedor = 'Panaderia Yolis';
@@ -145,6 +146,7 @@ class ResumenInventarioTamano {
 class ResumenFinanciero {
   const ResumenFinanciero({
     required this.porTamano,
+    this.porVendedor = const [],
     required this.compras,
     required this.pedidos,
     this.gastosInsumos = const [],
@@ -161,6 +163,7 @@ class ResumenFinanciero {
   });
 
   final List<ResumenInventarioTamano> porTamano;
+  final List<ResumenVendedor> porVendedor;
   final List<CompraInventario> compras;
   final List<Pedido> pedidos;
   final List<GastoInsumo> gastosInsumos;
@@ -239,6 +242,7 @@ class ResumenFinanciero {
     required List<CompraInventario> compras,
     required List<Pedido> pedidos,
     List<GastoInsumo> gastosInsumos = const [],
+    List<Vendedor> vendedores = const [],
   }) {
     // 1. Acumular compras por tamaño (por ID y como respaldo por nombre)
     final comprasQtyById = <String, int>{};
@@ -355,8 +359,65 @@ class ResumenFinanciero {
     final totalInsumos =
         gastosInsumos.fold<double>(0, (sum, g) => sum + g.monto);
 
+    // 3. Desglose de comisiones y envíos por vendedor (incluye respaldo por nombre si el vendedor fue eliminado)
+    final allVendedores = List<Vendedor>.from(vendedores);
+    void ensureSellerListed(String? id, String? nombre) {
+      final cleanName = nombre?.trim() ?? '';
+      if ((id == null || id.isEmpty) && cleanName.isEmpty) return;
+      final exists = allVendedores.any((v) {
+        if (id != null && id.isNotEmpty && v.id == id) return true;
+        if (cleanName.isNotEmpty &&
+            v.nombre.trim().toLowerCase() == cleanName.toLowerCase()) {
+          return true;
+        }
+        return false;
+      });
+      if (!exists) {
+        allVendedores.add(
+          Vendedor(
+            id: (id != null && id.isNotEmpty)
+                ? id
+                : 'ext_${cleanName.toLowerCase()}',
+            nombre: cleanName.isNotEmpty ? cleanName : 'Vendedor sin nombre',
+            activo: false,
+          ),
+        );
+      }
+    }
+
+    for (final pedido in pedidos) {
+      if (pedido.comisionTotal > 0 ||
+          pedido.vendedorId != null ||
+          (pedido.vendedorNombre?.trim().isNotEmpty == true)) {
+        ensureSellerListed(pedido.vendedorId, pedido.vendedorNombre);
+      }
+      if (pedido.comisionEnvio > 0 ||
+          pedido.repartidorId != null ||
+          (pedido.repartidorNombre?.trim().isNotEmpty == true)) {
+        ensureSellerListed(pedido.repartidorId, pedido.repartidorNombre);
+      }
+    }
+
+    final porVendedor = ResumenVendedor.calcular(
+      vendedores: allVendedores,
+      pedidos: pedidos,
+    )
+        .where(
+          (r) =>
+              r.totalComision > 0 || r.totalPedidos > 0 || r.totalEnvios > 0,
+        )
+        .toList()
+      ..sort((a, b) {
+        final cmp = b.totalComision.compareTo(a.totalComision);
+        if (cmp != 0) return cmp;
+        return a.vendedor.nombre
+            .toLowerCase()
+            .compareTo(b.vendedor.nombre.toLowerCase());
+      });
+
     return ResumenFinanciero(
       porTamano: porTamano,
+      porVendedor: porVendedor,
       compras: compras,
       pedidos: pedidos,
       gastosInsumos: gastosInsumos,

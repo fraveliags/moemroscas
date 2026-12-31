@@ -458,7 +458,9 @@ void main() {
       await tester.pumpWidget(MoemRoscasApp(repository: repo));
       await tester.pumpAndSettle();
 
-      // 1. Pasar de En preparación -> Preparada -> Salir a ruta
+      // 1. Pasar de En espera -> En preparación -> Preparada -> Salir a ruta
+      await tester.tap(find.text('Pasar a preparación'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Marcar preparada'));
       await tester.pumpAndSettle();
       expect(find.text('Salir a ruta'), findsOneWidget);
@@ -512,6 +514,33 @@ void main() {
       expect(financiero.comisionesVentas, 30);
       expect(financiero.comisionesEnvios, 50);
       expect(financiero.gananciaPorVentas, 135);
+      expect(financiero.porVendedor.length, 2);
+      expect(financiero.porVendedor.first.vendedor.nombre, 'Diego Morales');
+      expect(financiero.porVendedor.first.comisionEnvios, 50);
+      expect(financiero.porVendedor.last.vendedor.nombre, 'Ana López');
+      expect(financiero.porVendedor.last.comisionVentas, 30);
+
+      // 6. Verificar el desglose de comisiones y envíos por vendedor en la pestaña Ganancias
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Inventario'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ganancias'));
+      await tester.pumpAndSettle();
+
+      final scrollable = find.byType(Scrollable).last;
+      await tester.scrollUntilVisible(
+        find.text('Total a pagar a vendedores'),
+        300,
+        scrollable: scrollable,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Comisiones y envíos por vendedor'), findsOneWidget);
+      expect(find.text('Diego Morales'), findsOneWidget);
+      expect(find.text('Ana López'), findsOneWidget);
+      expect(find.text('Total a pagar a vendedores'), findsOneWidget);
+      expect(find.text('\$80.00'), findsWidgets);
     },
   );
 
@@ -688,9 +717,16 @@ void main() {
       await tester.tap(find.textContaining('Registrar pedido'));
       await tester.pumpAndSettle();
 
-      // 2. En Seguimiento: avanzar a Preparada y luego Entregada cobrando saldo en Efectivo
+      // 2. En Seguimiento: avanzar En espera -> En preparación -> Preparada -> Entregada cobrando saldo en Efectivo
       expect(find.text('Jorge Castro'), findsOneWidget);
       expect(find.textContaining('Transferencia'), findsOneWidget);
+
+      // Esperar a que desaparezca el SnackBar flotante de confirmación
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Pasar a preparación'));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Marcar preparada'));
       await tester.pumpAndSettle();
@@ -761,6 +797,26 @@ void main() {
       );
       expect(addressUris.first.scheme, 'geo');
       expect(addressUris.last.host, 'www.google.com');
+
+      // Normalización de direcciones mexicanas y extracción de número exterior
+      expect(
+        MapLauncher.extractHouseNumber('Av. Universidad #812 Int. 4B, Col. Bosques'),
+        '812',
+      );
+      expect(
+        MapLauncher.extractHouseNumber('Calle Hidalgo No. 214-A, CP 20000'),
+        '214-A',
+      );
+      expect(
+        MapLauncher.normalizeMexicanAddressQuery(
+          'Av. Universidad #812 Int. 3, Fracc. Bosques',
+        ),
+        'Avenida Universidad 812, Fraccionamiento Bosques',
+      );
+      expect(
+        MapLauncher.stripHouseNumber('Calle Hidalgo 214, Centro', '214'),
+        'Calle Hidalgo, Centro',
+      );
 
       // 2. Probar subida de foto de referencia y visualización junto a "Abrir mapa"
       tester.view.physicalSize = const Size(430, 932);
@@ -956,6 +1012,18 @@ void main() {
         contains('https://maps.app.goo.gl/andrea'),
       );
 
+      expect(
+        ticketsManana[0].googleMapsQrUrl,
+        'https://maps.app.goo.gl/andrea',
+      );
+      expect(ticketsManana[0].direccionTextoParaTicket, 'Av. Juárez 45');
+
+      // Pedido que recoge en tienda no debe generar QR
+      final todosTickets = WorkListPrinter.expandToRoscaTickets(pedidos);
+      final ticketTienda = todosTickets
+          .firstWhere((t) => t.clienteNombre == 'Marco Silva');
+      expect(ticketTienda.googleMapsQrUrl, isNull);
+
       // 2. Generar bytes ESC/POS para impresora Bluetooth (58mm y 80mm) y PDFs
       final escPos58 = EscPosTicketBuilder.buildRoscaTicket(
         ticketsManana.first,
@@ -970,7 +1038,22 @@ void main() {
       expect(decoded58, contains('Andrea Morales'));
       expect(decoded58, contains('450.00'));
       expect(decoded58, contains('Av. Ju'));
+      expect(decoded58, isNot(contains('Mapa: https://')));
+      expect(decoded58, contains('ESCANEA PARA GOOGLE MAPS'));
+      // Comandos ESC/POS GS ( k para QR nativo + payload del link
+      expect(decoded58, contains('\x1D(k'));
+      expect(decoded58, contains('https://maps.app.goo.gl/andrea'));
       expect(escPos58.sublist(escPos58.length - 4), [0x1D, 0x56, 0x42, 0x00]); // cut
+
+      // El ticket de tienda NO incluye sección ni comandos de QR
+      final escPosTienda = EscPosTicketBuilder.buildRoscaTicket(
+        ticketTienda,
+        width: AnchoPapelTermico.mm58,
+      );
+      expect(
+        String.fromCharCodes(escPosTienda),
+        isNot(contains('ESCANEA PARA GOOGLE MAPS')),
+      );
 
       final escPosTest = EscPosTicketBuilder.buildTestTicket(
         width: AnchoPapelTermico.mm80,
@@ -1017,6 +1100,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 pedido(s) · 2 rosca(s) a imprimir'), findsOneWidget);
       expect(find.text('Imprimir (2)'), findsOneWidget);
+
+      // Desmarcar un checkbox de la lista -> actualiza a 1 rosca a imprimir
+      final checkboxes = find.byType(Checkbox);
+      expect(checkboxes, findsNWidgets(2));
+      await tester.ensureVisible(checkboxes.first);
+      await tester.pumpAndSettle();
+      await tester.tap(checkboxes.first);
+      await tester.pumpAndSettle();
+      expect(find.text('1 pedido(s) · 1 rosca(s) a imprimir'), findsOneWidget);
+      expect(find.text('Imprimir (1)'), findsOneWidget);
 
       // Cambiar al rango 2:00 PM - 9:00 PM -> actualiza a 1 pedido · 1 rosca
       await tester.tap(find.text('2:00 PM - 9:00 PM'));

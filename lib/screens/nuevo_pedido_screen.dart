@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../models/pedido.dart';
 import '../models/tamano_rosca.dart';
 import '../models/tipo_relleno.dart';
 import '../models/vendedor.dart';
+import '../services/location_service.dart';
 import '../services/rosca_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -71,9 +73,17 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   Uint8List? _fotoBytes;
   String? _fotoFileName;
 
-  // Ubicación en mapa interactivo
+  // Ubicación en mapa interactivo y búsqueda inteligente
   LatLng? _selectedCoords;
+  LatLng? _currentLocation;
+  String? _cityHint;
   bool _searchingAddress = false;
+  bool _locatingUser = false;
+  bool _autoLocationAttempted = false;
+  bool _resolvingMapUrl = false;
+  List<PlaceSuggestion> _addressSuggestions = const [];
+  Timer? _addressSearchDebounce;
+  int _addressSearchGen = 0;
 
   TipoEntrega _tipoEntrega = TipoEntrega.recogeTienda;
   DateTime _fechaEntrega = _defaultDeliveryDateTime();
@@ -91,6 +101,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
   void initState() {
     super.initState();
     _loadCatalog();
+    _loadCachedLocation();
   }
 
   @override
@@ -104,6 +115,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
 
   @override
   void dispose() {
+    _addressSearchDebounce?.cancel();
     _notasItemCtrl.dispose();
     _clienteNombreCtrl.dispose();
     _clienteTelefonoCtrl.dispose();
@@ -317,6 +329,184 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
     });
   }
 
+  Future<void> _loadCachedLocation() async {
+    final saved = await DeviceLocationService.loadSavedCoords();
+    if (!mounted) return;
+    if (saved != null) {
+      setState(() {
+        _currentLocation = saved;
+        _cityHint = DeviceLocationService.cachedCity;
+      });
+    }
+  }
+
+  Future<void> _initLocationIfNeeded() async {
+    if (_autoLocationAttempted) return;
+    _autoLocationAttempted = true;
+    await _obtenerUbicacionActual(silent: true);
+  }
+
+  bool _locatingInBackground = false;
+
+  Future<void> _obtenerUbicacionActual({bool silent = false}) async {
+    if (_locatingUser || _locatingInBackground) return;
+    if (silent) {
+      _locatingInBackground = true;
+    } else {
+      setState(() => _locatingUser = true);
+    }
+    try {
+      final result = await DeviceLocationService.getCurrentLocation(
+        requestPermission: true,
+      );
+      if (!mounted) return;
+      if (result.coords != null) {
+        final coords = result.coords!;
+        setState(() => _currentLocation = coords);
+        if (!silent) {
+          showAppSnackBar(
+            context,
+            'Mapa centrado en tu ubicación actual',
+          );
+        }
+        // Detectar ciudad en segundo plano para mejorar búsquedas locales
+        if (_cityHint == null || _cityHint!.isEmpty) {
+          final rev = await MapLauncher.reverseGeocode(coords);
+          if (mounted && rev?.city != null && rev!.city!.isNotEmpty) {
+            setState(() => _cityHint = rev.city);
+            await DeviceLocationService.saveCityHint(rev.city);
+          }
+        }
+      } else if (!silent && result.errorMessage != null) {
+        showAppSnackBar(
+          context,
+          result.errorMessage!,
+          isError: true,
+        );
+      }
+    } finally {
+      _locatingInBackground = false;
+      if (mounted && _locatingUser) setState(() => _locatingUser = false);
+    }
+  }
+
+  void _onDireccionChanged(String value) {
+    setState(() {});
+    _addressSearchDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.length < 3) {
+      if (_addressSuggestions.isNotEmpty || _searchingAddress) {
+        setState(() {
+          _addressSuggestions = const [];
+          _searchingAddress = false;
+        });
+      }
+      return;
+    }
+
+    _addressSearchDebounce = Timer(const Duration(milliseconds: 450), () {
+      _buscarSugerenciasDireccion(trimmed);
+    });
+  }
+
+  Future<void> _buscarSugerenciasDireccion(String query) async {
+    final gen = ++_addressSearchGen;
+    setState(() => _searchingAddress = true);
+    try {
+      final results = await MapLauncher.searchPlaces(
+        query,
+        proximity: _currentLocation ?? _selectedCoords,
+        cityHint: _cityHint,
+        limit: 6,
+      );
+      if (!mounted || gen != _addressSearchGen) return;
+      setState(() {
+        _addressSuggestions = results;
+      });
+    } finally {
+      if (mounted && gen == _addressSearchGen) {
+        setState(() => _searchingAddress = false);
+      }
+    }
+  }
+
+  void _seleccionarSugerencia(PlaceSuggestion item) {
+    _addressSearchDebounce?.cancel();
+    _addressSearchGen++;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _direccionCtrl.text = item.fullAddress;
+      _direccionCtrl.selection = TextSelection.collapsed(
+        offset: _direccionCtrl.text.length,
+      );
+      _selectedCoords = item.coords;
+      _ubicacionUrlCtrl.text = MapLauncher.googleMapsUrlForCoords(item.coords);
+      _addressSuggestions = const [];
+      _searchingAddress = false;
+    });
+  }
+
+  Future<void> _onMapaTocado(LatLng latLng) async {
+    setState(() {
+      _selectedCoords = latLng;
+      _ubicacionUrlCtrl.text = MapLauncher.googleMapsUrlForCoords(latLng);
+      _addressSuggestions = const [];
+    });
+
+    // Si todavía no hay dirección escrita, autocompletarla con geocodificación inversa
+    if (_direccionCtrl.text.trim().isEmpty) {
+      final rev = await MapLauncher.reverseGeocode(latLng);
+      if (!mounted) return;
+      if (rev != null &&
+          rev.formattedAddress.isNotEmpty &&
+          _direccionCtrl.text.trim().isEmpty) {
+        setState(() {
+          _direccionCtrl.text = rev.formattedAddress;
+        });
+      }
+    }
+  }
+
+  Future<void> _onUbicacionUrlChanged(String value) async {
+    final trimmed = value.trim();
+    final parsed = MapLauncher.tryParseCoordinates(trimmed);
+    setState(() {
+      if (parsed != null) {
+        _selectedCoords = parsed;
+      }
+    });
+
+    if (parsed == null && MapLauncher.isShortGoogleMapsUrl(trimmed)) {
+      if (_resolvingMapUrl) return;
+      setState(() => _resolvingMapUrl = true);
+      try {
+        final resolved = await MapLauncher.resolveShortMapUrl(trimmed);
+        if (!mounted) return;
+        if (resolved != null) {
+          setState(() {
+            _selectedCoords = resolved;
+          });
+          if (_direccionCtrl.text.trim().isEmpty) {
+            final rev = await MapLauncher.reverseGeocode(resolved);
+            if (!mounted) return;
+            if (rev != null &&
+                rev.formattedAddress.isNotEmpty &&
+                _direccionCtrl.text.trim().isEmpty) {
+              setState(() => _direccionCtrl.text = rev.formattedAddress);
+            }
+          }
+          if (!mounted) return;
+          showAppSnackBar(
+            context,
+            'Ubicación del enlace de Google Maps detectada en el mapa',
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _resolvingMapUrl = false);
+      }
+    }
+  }
+
   Future<void> _ubicarDireccionEnMapa() async {
     final address = _direccionCtrl.text.trim();
     if (address.isEmpty) {
@@ -328,28 +518,44 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       return;
     }
 
+    _addressSearchDebounce?.cancel();
+    final gen = ++_addressSearchGen;
     setState(() => _searchingAddress = true);
     try {
-      final coords = await MapLauncher.geocodeAddress(address);
-      if (!mounted) return;
-      if (coords != null) {
+      final results = await MapLauncher.searchPlaces(
+        address,
+        proximity: _currentLocation ?? _selectedCoords,
+        cityHint: _cityHint,
+        limit: 6,
+      );
+      if (!mounted || gen != _addressSearchGen) return;
+      if (results.isNotEmpty) {
+        final best = results.first;
         setState(() {
-          _selectedCoords = coords;
-          _ubicacionUrlCtrl.text = MapLauncher.googleMapsUrlForCoords(coords);
+          _selectedCoords = best.coords;
+          _ubicacionUrlCtrl.text =
+              MapLauncher.googleMapsUrlForCoords(best.coords);
+          // Si hay varias opciones, mantener la lista visible por si desea elegir otra
+          _addressSuggestions = results.length > 1 ? results : const [];
         });
         showAppSnackBar(
           context,
-          'Domicilio ubicado en el mapa. Puedes ajustar el pin o abrir Google Maps.',
+          results.length > 1
+              ? 'Domicilio ubicado (${results.length} coincidencias cercanas). Puedes elegir otra opción o ajustar el pin.'
+              : 'Domicilio ubicado en el mapa. Puedes ajustar el pin o abrir Google Maps.',
         );
       } else {
+        setState(() => _addressSuggestions = const []);
         showAppSnackBar(
           context,
-          'No se encontró el punto exacto; toca el mapa para fijar el pin o pulsa Abrir Google Maps.',
+          'No se encontró el punto exacto; amplía el mapa para fijar el pin o pega el link de Google Maps.',
           isError: true,
         );
       }
     } finally {
-      if (mounted) setState(() => _searchingAddress = false);
+      if (mounted && gen == _addressSearchGen) {
+        setState(() => _searchingAddress = false);
+      }
     }
   }
 
@@ -446,6 +652,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       if (!mounted) return;
 
       // Limpiar formulario para siguiente pedido
+      _addressSearchDebounce?.cancel();
       setState(() {
         _items.clear();
         _clienteNombreCtrl.clear();
@@ -453,6 +660,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
         _direccionCtrl.clear();
         _ubicacionUrlCtrl.clear();
         _selectedCoords = null;
+        _addressSuggestions = const [];
         _fotoBytes = null;
         _fotoFileName = null;
         _costoEnvioCtrl.text = '0';
@@ -472,7 +680,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
         context,
         vendedor != null
             ? 'Pedido ${created.folioLabel} registrado · Comisión ${AppFormatters.currency(created.comisionTotal)} para ${vendedor.nombre}'
-            : 'Pedido ${created.folioLabel} registrado (En preparación)',
+            : 'Pedido ${created.folioLabel} registrado (En espera)',
       );
       widget.onPedidoCreated(created);
     } catch (e) {
@@ -1066,8 +1274,13 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                       ),
                     ],
                     selected: {_tipoEntrega},
-                    onSelectionChanged: (set) =>
-                        setState(() => _tipoEntrega = set.first),
+                    onSelectionChanged: (set) {
+                      final next = set.first;
+                      setState(() => _tipoEntrega = next);
+                      if (next == TipoEntrega.domicilio) {
+                        _initLocationIfNeeded();
+                      }
+                    },
                   ),
                   if (_tipoEntrega == TipoEntrega.domicilio) ...[
                     const SizedBox(height: 12),
@@ -1075,23 +1288,34 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                       controller: _direccionCtrl,
                       maxLines: 2,
                       textCapitalization: TextCapitalization.sentences,
-                      onChanged: (_) => setState(() {}),
+                      onChanged: _onDireccionChanged,
                       decoration: InputDecoration(
                         labelText: 'Dirección de entrega *',
-                        hintText: 'Calle, número, colonia y referencias',
+                        hintText: _cityHint != null
+                            ? 'Calle, número, colonia (buscando en $_cityHint...)'
+                            : 'Calle, número, colonia y referencias',
                         prefixIcon: const Icon(Icons.location_on_outlined),
-                        suffixIcon: _direccionCtrl.text.trim().isNotEmpty
-                            ? IconButton(
-                                tooltip: 'Ubicar domicilio en el mapa',
-                                onPressed: _searchingAddress
-                                    ? null
-                                    : _ubicarDireccionEnMapa,
-                                icon: const Icon(
-                                  Icons.search,
-                                  color: AppTheme.primaryGold,
+                        suffixIcon: _searchingAddress
+                            ? const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 ),
                               )
-                            : null,
+                            : (_direccionCtrl.text.trim().isNotEmpty
+                                ? IconButton(
+                                    tooltip: 'Ubicar domicilio en el mapa',
+                                    onPressed: _ubicarDireccionEnMapa,
+                                    icon: const Icon(
+                                      Icons.search,
+                                      color: AppTheme.primaryGold,
+                                    ),
+                                  )
+                                : null),
                       ),
                       validator: (v) {
                         if (_tipoEntrega == TipoEntrega.domicilio &&
@@ -1101,19 +1325,147 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                         return null;
                       },
                     ),
+                    if (_addressSuggestions.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.borderWarm),
+                          boxShadow: const [
+                            BoxShadow(
+                              blurRadius: 8,
+                              color: Colors.black12,
+                              offset: Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.near_me_outlined,
+                                    size: 14,
+                                    color: AppTheme.primaryGold,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      _cityHint != null
+                                          ? 'Sugerencias cercanas ($_cityHint)'
+                                          : 'Sugerencias de dirección',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFF7A6354),
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Cerrar sugerencias',
+                                    onPressed: () => setState(
+                                      () => _addressSuggestions = const [],
+                                    ),
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Divider(height: 1),
+                            ListView.separated(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: _addressSuggestions.length,
+                              separatorBuilder: (_, _) =>
+                                  const Divider(height: 1),
+                              itemBuilder: (context, index) {
+                                final item = _addressSuggestions[index];
+                                final dist = item.formattedDistance;
+                                return ListTile(
+                                  dense: true,
+                                  visualDensity: VisualDensity.compact,
+                                  leading: const Icon(
+                                    Icons.location_on_outlined,
+                                    size: 20,
+                                    color: AppTheme.primaryGold,
+                                  ),
+                                  title: Text(
+                                    item.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    item.subtitle,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  trailing: dist != null
+                                      ? Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppTheme.softSand,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            dist,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppTheme.deepCocoa,
+                                            ),
+                                          ),
+                                        )
+                                      : null,
+                                  onTap: () => _seleccionarSugerencia(item),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     PedidoMapWidget(
                       selectedPoint: _selectedCoords,
+                      currentLocation: _currentLocation,
+                      cityHint: _cityHint,
                       direccion: _direccionCtrl.text.trim(),
                       ubicacionUrl: _ubicacionUrlCtrl.text.trim(),
                       interactive: true,
-                      searchingAddress: _searchingAddress,
+                      searchingAddress: _searchingAddress || _resolvingMapUrl,
+                      locatingUser: _locatingUser,
                       onSearchAddress: _ubicarDireccionEnMapa,
-                      onPointSelected: (latLng) {
+                      onCenterMyLocation: () =>
+                          _obtenerUbicacionActual(silent: false),
+                      onPointSelected: _onMapaTocado,
+                      onFullScreenPicked: (picked) {
                         setState(() {
-                          _selectedCoords = latLng;
+                          _selectedCoords = picked.coords;
                           _ubicacionUrlCtrl.text =
-                              MapLauncher.googleMapsUrlForCoords(latLng);
+                              MapLauncher.googleMapsUrlForCoords(picked.coords);
+                          _addressSuggestions = const [];
+                          if (picked.resolvedAddress != null &&
+                              picked.resolvedAddress!.trim().isNotEmpty) {
+                            _direccionCtrl.text =
+                                picked.resolvedAddress!.trim();
+                          }
                         });
                       },
                     ),
@@ -1121,35 +1473,41 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                     TextFormField(
                       controller: _ubicacionUrlCtrl,
                       keyboardType: TextInputType.url,
-                      onChanged: (value) {
-                        final parsed = MapLauncher.tryParseCoordinates(value);
-                        setState(() {
-                          if (parsed != null) {
-                            _selectedCoords = parsed;
-                          }
-                        });
-                      },
+                      onChanged: _onUbicacionUrlChanged,
                       decoration: InputDecoration(
                         labelText: 'Ubicación en mapa (link o coordenadas)',
                         hintText:
                             'Se llena al tocar el mapa o pega link de Google Maps',
                         prefixIcon: const Icon(Icons.map_outlined),
-                        suffixIcon: (_ubicacionUrlCtrl.text.trim().isNotEmpty ||
-                                _direccionCtrl.text.trim().isNotEmpty)
-                            ? IconButton(
-                                tooltip: 'Abrir en Google Maps',
-                                onPressed: () => MapLauncher.openLocation(
-                                  context,
-                                  ubicacionUrl: _ubicacionUrlCtrl.text.trim(),
-                                  direccionEntrega: _direccionCtrl.text.trim(),
-                                  coords: _selectedCoords,
-                                ),
-                                icon: const Icon(
-                                  Icons.open_in_new,
-                                  color: AppTheme.primaryGold,
+                        suffixIcon: _resolvingMapUrl
+                            ? const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 ),
                               )
-                            : null,
+                            : ((_ubicacionUrlCtrl.text.trim().isNotEmpty ||
+                                    _direccionCtrl.text.trim().isNotEmpty)
+                                ? IconButton(
+                                    tooltip: 'Abrir en Google Maps',
+                                    onPressed: () => MapLauncher.openLocation(
+                                      context,
+                                      ubicacionUrl:
+                                          _ubicacionUrlCtrl.text.trim(),
+                                      direccionEntrega:
+                                          _direccionCtrl.text.trim(),
+                                      coords: _selectedCoords,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.open_in_new,
+                                      color: AppTheme.primaryGold,
+                                    ),
+                                  )
+                                : null),
                       ),
                     ),
                     const SizedBox(height: 12),

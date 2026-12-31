@@ -9,6 +9,8 @@ class AppTheme {
   static const Color borderWarm = Color(0xFFE7D7C1);
 
   // Colores semánticos para estados de pedido
+  static const Color statusWaitingBg = Color(0xFFF1F5F9);
+  static const Color statusWaitingFg = Color(0xFF475569);
   static const Color statusPreparingBg = Color(0xFFFFF3DC);
   static const Color statusPreparingFg = Color(0xFFB45309);
   static const Color statusReadyBg = Color(0xFFE0F2FE);

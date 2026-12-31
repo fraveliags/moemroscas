@@ -411,12 +411,14 @@ class SupabaseRoscaRepository implements RoscaRepository {
       fetchCompras(),
       fetchPedidos(),
       fetchGastosInsumos(),
+      fetchVendedores(),
     ]);
     return ResumenFinanciero.calcular(
       tamanos: results[0] as List<TamanoRosca>,
       compras: results[1] as List<CompraInventario>,
       pedidos: results[2] as List<Pedido>,
       gastosInsumos: results[3] as List<GastoInsumo>,
+      vendedores: results[4] as List<Vendedor>,
     );
   }
 
@@ -871,7 +873,7 @@ class InMemoryRoscaRepository implements RoscaRepository {
           ? null
           : input.fotoReferenciaUrl?.trim(),
       fechaEntrega: input.fechaEntrega,
-      estado: EstadoPedido.enPreparacion,
+      estado: EstadoPedido.enEspera,
       total: total,
       costoEnvio: input.costoEnvioEfectivo,
       anticipo: anticipo,
@@ -1081,12 +1083,14 @@ class InMemoryRoscaRepository implements RoscaRepository {
       fetchCompras(),
       fetchPedidos(),
       fetchGastosInsumos(),
+      fetchVendedores(),
     ]);
     return ResumenFinanciero.calcular(
       tamanos: results[0] as List<TamanoRosca>,
       compras: results[1] as List<CompraInventario>,
       pedidos: results[2] as List<Pedido>,
       gastosInsumos: results[3] as List<GastoInsumo>,
+      vendedores: results[4] as List<Vendedor>,
     );
   }
 

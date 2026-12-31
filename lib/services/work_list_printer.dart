@@ -7,6 +7,7 @@ import 'package:printing/printing.dart';
 
 import '../models/pedido.dart';
 import '../utils/formatters.dart';
+import '../utils/map_launcher.dart';
 
 enum FormatoImpresion {
   ticket80mm('Ticket 80 mm'),
@@ -62,6 +63,52 @@ class RoscaTrabajoTicket {
   final String? notasPedido;
   final String? vendedorNombre;
   final EstadoPedido estado;
+
+  String get ticketKey => '$pedidoId#$indiceEnPedido';
+
+  /// URL lista para codificarse como código QR y abrir Google Maps en el celular.
+  /// Devuelve `null` para pedidos que recogen en tienda o sin datos de ubicación.
+  String? get googleMapsQrUrl {
+    if (tipoEntrega != TipoEntrega.domicilio) return null;
+
+    final rawUrl = ubicacionUrl?.trim() ?? '';
+    if (rawUrl.isNotEmpty) {
+      final lower = rawUrl.toLowerCase();
+      if (lower.startsWith('http://') || lower.startsWith('https://')) {
+        return rawUrl;
+      }
+      final parsed = MapLauncher.tryParseCoordinates(rawUrl);
+      if (parsed != null) {
+        return MapLauncher.googleMapsUrlForCoords(parsed);
+      }
+    }
+
+    final rawAddr = direccionEntrega?.trim() ?? '';
+    if (rawAddr.isNotEmpty) {
+      final parsed = MapLauncher.tryParseCoordinates(rawAddr);
+      if (parsed != null) {
+        return MapLauncher.googleMapsUrlForCoords(parsed);
+      }
+      return 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(rawAddr)}';
+    }
+
+    return null;
+  }
+
+  /// Dirección legible para imprimir en el ticket sin pegar la URL cruda del mapa.
+  String get direccionTextoParaTicket {
+    if (tipoEntrega == TipoEntrega.recogeTienda) {
+      return 'Recoge en tienda';
+    }
+    final rawAddr = direccionEntrega?.trim() ?? '';
+    if (rawAddr.isNotEmpty) {
+      return rawAddr;
+    }
+    if (googleMapsQrUrl != null) {
+      return 'Envío a domicilio (escanea el QR)';
+    }
+    return 'Envío a domicilio (sin dirección)';
+  }
 
   String get ubicacionTexto {
     if (tipoEntrega == TipoEntrega.recogeTienda) {
@@ -436,7 +483,7 @@ class WorkListPrinter {
         if (t.clienteTelefono != null && t.clienteTelefono!.trim().isNotEmpty)
           _ticketInfoLine('TELÉFONO', t.clienteTelefono!, safe),
         _ticketInfoLine('MODALIDAD', t.tipoEntrega.label, safe),
-        _ticketInfoLine('UBICACIÓN', t.ubicacionTexto, safe),
+        _ticketInfoLine('UBICACIÓN', t.direccionTextoParaTicket, safe),
         if (t.vendedorNombre != null && t.vendedorNombre!.trim().isNotEmpty)
           _ticketInfoLine('VENDEDOR', t.vendedorNombre!, safe),
         if (t.notasPedido != null && t.notasPedido!.trim().isNotEmpty)
@@ -461,6 +508,29 @@ class WorkListPrinter {
           textAlign: pw.TextAlign.center,
           style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
         ),
+        if (t.googleMapsQrUrl != null) ...[
+          pw.SizedBox(height: 8),
+          pw.Center(
+            child: pw.Column(
+              children: [
+                pw.Text(
+                  safe('ESCANEA PARA GOOGLE MAPS'),
+                  style: pw.TextStyle(
+                    fontSize: 7.5,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.SizedBox(height: 4),
+                pw.BarcodeWidget(
+                  barcode: pw.Barcode.qrCode(),
+                  data: t.googleMapsQrUrl!,
+                  width: 96,
+                  height: 96,
+                ),
+              ],
+            ),
+          ),
+        ],
         pw.SizedBox(height: 6),
         pw.Text(
           '- - - - - - - - - - - - - - - - - - - - -',
@@ -562,7 +632,7 @@ class WorkListPrinter {
                           ),
                           pw.SizedBox(height: 2),
                           pw.Text(
-                            safe('Ubicación: ${t.ubicacionTexto}'),
+                            safe('Ubicación: ${t.direccionTextoParaTicket}'),
                             style: const pw.TextStyle(fontSize: 9),
                           ),
                           if (t.notasPedido != null &&
@@ -621,6 +691,27 @@ class WorkListPrinter {
                         ],
                       ),
                     ),
+                    if (t.googleMapsQrUrl != null) ...[
+                      pw.SizedBox(width: 10),
+                      pw.Column(
+                        children: [
+                          pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: t.googleMapsQrUrl!,
+                            width: 62,
+                            height: 62,
+                          ),
+                          pw.SizedBox(height: 2),
+                          pw.Text(
+                            'Google Maps',
+                            style: const pw.TextStyle(
+                              fontSize: 7,
+                              color: PdfColors.grey700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ],

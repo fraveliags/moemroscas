@@ -576,6 +576,22 @@ class _SeguimientoScreenState extends State<SeguimientoScreen> {
                     children: [
                       Expanded(
                         child: _KpiTile(
+                          label: 'Espera',
+                          count: _countByEstado(EstadoPedido.enEspera),
+                          bg: AppTheme.statusWaitingBg,
+                          fg: AppTheme.statusWaitingFg,
+                          selected: _filtroEstado == EstadoPedido.enEspera,
+                          onTap: () => setState(() {
+                            _filtroEstado =
+                                _filtroEstado == EstadoPedido.enEspera
+                                    ? null
+                                    : EstadoPedido.enEspera;
+                          }),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: _KpiTile(
                           label: 'En prep.',
                           count: _countByEstado(EstadoPedido.enPreparacion),
                           bg: AppTheme.statusPreparingBg,
@@ -589,7 +605,7 @@ class _SeguimientoScreenState extends State<SeguimientoScreen> {
                           }),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       Expanded(
                         child: _KpiTile(
                           label: 'Prepar.',
@@ -605,7 +621,7 @@ class _SeguimientoScreenState extends State<SeguimientoScreen> {
                           }),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       Expanded(
                         child: _KpiTile(
                           label: 'En ruta',
@@ -621,7 +637,7 @@ class _SeguimientoScreenState extends State<SeguimientoScreen> {
                           }),
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       Expanded(
                         child: _KpiTile(
                           label: 'Entreg.',
@@ -807,7 +823,7 @@ class _KpiTile extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(14),
@@ -1291,7 +1307,7 @@ class _PedidoDetailSheetState extends State<_PedidoDetailSheet> {
             ),
             const SizedBox(height: 14),
 
-            // Cambiar estado manualmente a cualquiera de los 3 estados
+            // Cambiar estado manualmente a cualquiera de los estados
             const Text(
               'Cambiar estado del pedido',
               style: TextStyle(
@@ -1302,8 +1318,18 @@ class _PedidoDetailSheetState extends State<_PedidoDetailSheet> {
             const SizedBox(height: 8),
             SegmentedButton<EstadoPedido>(
               showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                padding: WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                ),
+                textStyle: WidgetStatePropertyAll(
+                  TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
               segments: EstadoPedido.estadosPara(p.tipoEntrega).map((estado) {
                 final shortLabel = switch (estado) {
+                  EstadoPedido.enEspera => 'Espera',
                   EstadoPedido.enPreparacion => 'Prep.',
                   EstadoPedido.preparada => 'Lista',
                   EstadoPedido.enRuta => 'Ruta',
@@ -1311,7 +1337,11 @@ class _PedidoDetailSheetState extends State<_PedidoDetailSheet> {
                 };
                 return ButtonSegment(
                   value: estado,
-                  label: Text(shortLabel),
+                  label: Text(
+                    shortLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 );
               }).toList(),
               selected: {p.estado},
@@ -2277,6 +2307,7 @@ class _ImprimirListaTrabajoSheetState
   SavedBluetoothPrinter? _savedPrinter;
   bool _btConnected = false;
   bool _printing = false;
+  final Set<String> _deselectedTicketKeys = {};
 
   @override
   void initState() {
@@ -2336,6 +2367,36 @@ class _ImprimirListaTrabajoSheetState
   List<RoscaTrabajoTicket> get _tickets =>
       WorkListPrinter.expandToRoscaTickets(_filteredPedidos);
 
+  List<RoscaTrabajoTicket> get _selectedTickets => _tickets
+      .where((t) => !_deselectedTicketKeys.contains(t.ticketKey))
+      .toList();
+
+  void _toggleTicketSelection(RoscaTrabajoTicket ticket) {
+    setState(() {
+      if (_deselectedTicketKeys.contains(ticket.ticketKey)) {
+        _deselectedTicketKeys.remove(ticket.ticketKey);
+      } else {
+        _deselectedTicketKeys.add(ticket.ticketKey);
+      }
+    });
+  }
+
+  void _selectAllVisible(List<RoscaTrabajoTicket> visible) {
+    setState(() {
+      for (final t in visible) {
+        _deselectedTicketKeys.remove(t.ticketKey);
+      }
+    });
+  }
+
+  void _deselectAllVisible(List<RoscaTrabajoTicket> visible) {
+    setState(() {
+      for (final t in visible) {
+        _deselectedTicketKeys.add(t.ticketKey);
+      }
+    });
+  }
+
   Future<void> _pickFecha() async {
     final now = DateTime.now();
     final picked = await showDatePicker(
@@ -2372,11 +2433,11 @@ class _ImprimirListaTrabajoSheetState
   }
 
   Future<void> _executeBluetoothPrint() async {
-    final tickets = _tickets;
+    final tickets = _selectedTickets;
     if (tickets.isEmpty) {
       showAppSnackBar(
         context,
-        'No hay roscas dentro del horario seleccionado',
+        'Selecciona al menos una rosca para imprimir',
         isError: true,
       );
       return;
@@ -2417,11 +2478,11 @@ class _ImprimirListaTrabajoSheetState
   }
 
   Future<void> _executeSharePdf() async {
-    final tickets = _tickets;
+    final tickets = _selectedTickets;
     if (tickets.isEmpty) {
       showAppSnackBar(
         context,
-        'No hay roscas dentro del horario seleccionado',
+        'Selecciona al menos una rosca para generar el PDF',
         isError: true,
       );
       return;
@@ -2460,9 +2521,13 @@ class _ImprimirListaTrabajoSheetState
     final today = DateTime(now.year, now.month, now.day);
     final tomorrow = today.add(const Duration(days: 1));
 
-    final filteredPedidos = _filteredPedidos;
     final tickets = _tickets;
-    final countsByTamano = WorkListPrinter.countByTamano(tickets);
+    final selectedTickets = _selectedTickets;
+    final selectedPedidoCount =
+        selectedTickets.map((t) => t.pedidoId).toSet().length;
+    final allSelected =
+        tickets.isNotEmpty && selectedTickets.length == tickets.length;
+    final countsByTamano = WorkListPrinter.countByTamano(selectedTickets);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -2724,7 +2789,7 @@ class _ImprimirListaTrabajoSheetState
               ),
 
               const SizedBox(height: 10),
-              // Resumen en vivo de roscas incluidas
+              // Resumen en vivo y selección con checkbox de roscas a imprimir
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -2745,13 +2810,35 @@ class _ImprimirListaTrabajoSheetState
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '${filteredPedidos.length} pedido(s) · ${tickets.length} rosca(s) a imprimir',
+                            '$selectedPedidoCount pedido(s) · ${selectedTickets.length} rosca(s) a imprimir',
                             style: const TextStyle(
                               fontWeight: FontWeight.w800,
                               color: AppTheme.deepCocoa,
                             ),
                           ),
                         ),
+                        if (tickets.isNotEmpty)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => allSelected
+                                ? _deselectAllVisible(tickets)
+                                : _selectAllVisible(tickets),
+                            child: Text(
+                              allSelected ? 'Ninguno' : 'Todos',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                     if (countsByTamano.isNotEmpty) ...[
@@ -2769,29 +2856,120 @@ class _ImprimirListaTrabajoSheetState
                     ],
                     if (tickets.isNotEmpty) ...[
                       const Divider(height: 14),
-                      for (final t in tickets.take(5)) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Text(
-                            '${t.folioLabel} (${t.indiceEnPedido}/${t.totalEnPedido}) · ${t.tamanoNombre} ${t.rellenoNombre} · ${AppFormatters.time12h(t.fechaEntrega)} · ${t.clienteNombre}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppTheme.deepCocoa,
-                            ),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 230),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: tickets.length,
+                          separatorBuilder: (_, _) => const Divider(
+                            height: 1,
+                            color: AppTheme.borderWarm,
                           ),
+                          itemBuilder: (context, index) {
+                            final t = tickets[index];
+                            final checked = !_deselectedTicketKeys
+                                .contains(t.ticketKey);
+                            final hasQr = t.googleMapsQrUrl != null;
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () => _toggleTicketSelection(t),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Checkbox(
+                                      value: checked,
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      activeColor: AppTheme.primaryGold,
+                                      onChanged: (_) =>
+                                          _toggleTicketSelection(t),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '${t.folioLabel} (${t.indiceEnPedido}/${t.totalEnPedido}) · ${t.tamanoNombre} ${t.rellenoNombre}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: checked
+                                                  ? AppTheme.deepCocoa
+                                                  : const Color(0xFF9C897B),
+                                              decoration: checked
+                                                  ? null
+                                                  : TextDecoration.lineThrough,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${AppFormatters.time12h(t.fechaEntrega)} · ${t.clienteNombre}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: checked
+                                                  ? const Color(0xFF7A6354)
+                                                  : const Color(0xFFB5A497),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (hasQr)
+                                      Tooltip(
+                                        message: 'Incluye QR de Google Maps',
+                                        child: Container(
+                                          margin: const EdgeInsets.only(
+                                            left: 6,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.white,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            border: Border.all(
+                                              color: AppTheme.borderWarm,
+                                            ),
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.qr_code_2,
+                                                size: 13,
+                                                color: AppTheme.primaryGold,
+                                              ),
+                                              SizedBox(width: 2),
+                                              Text(
+                                                'QR',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: AppTheme.deepCocoa,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
                         ),
-                      ],
-                      if (tickets.length > 5)
-                        Text(
-                          '... y ${tickets.length - 5} rosca(s) más',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontStyle: FontStyle.italic,
-                            color: Color(0xFF7A6354),
-                          ),
-                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -2802,7 +2980,7 @@ class _ImprimirListaTrabajoSheetState
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _printing || tickets.isEmpty
+                      onPressed: _printing || selectedTickets.isEmpty
                           ? null
                           : _executeSharePdf,
                       icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
@@ -2813,7 +2991,7 @@ class _ImprimirListaTrabajoSheetState
                   Expanded(
                     flex: 2,
                     child: FilledButton.icon(
-                      onPressed: _printing || tickets.isEmpty
+                      onPressed: _printing || selectedTickets.isEmpty
                           ? null
                           : _executeBluetoothPrint,
                       icon: _printing
@@ -2826,7 +3004,7 @@ class _ImprimirListaTrabajoSheetState
                               ),
                             )
                           : const Icon(Icons.print_outlined, size: 18),
-                      label: Text('Imprimir (${tickets.length})'),
+                      label: Text('Imprimir (${selectedTickets.length})'),
                     ),
                   ),
                 ],

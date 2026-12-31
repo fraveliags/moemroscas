@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/compra_inventario.dart';
 import '../models/gasto_insumo.dart';
 import '../models/tamano_rosca.dart';
+import '../models/vendedor.dart';
 import '../services/rosca_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -627,11 +628,29 @@ class _InventarioScreenState extends State<InventarioScreen>
                     if (resumen.comisionesTotales > 0) ...[
                       const SizedBox(height: 6),
                       _FinanceRow(
-                        label: 'Comisiones a vendedores',
+                        label: 'Comisiones y envíos a vendedores',
                         value:
                             AppFormatters.currency(resumen.comisionesTotales),
                         valueColor: const Color(0xFFB45309),
                       ),
+                      if (resumen.comisionesVentas > 0) ...[
+                        const SizedBox(height: 3),
+                        _FinanceRow(
+                          label: '   • Comisiones por ventas',
+                          value:
+                              AppFormatters.currency(resumen.comisionesVentas),
+                          valueColor: const Color(0xFF7A6354),
+                        ),
+                      ],
+                      if (resumen.comisionesEnvios > 0) ...[
+                        const SizedBox(height: 2),
+                        _FinanceRow(
+                          label: '   • Envíos a repartidores',
+                          value:
+                              AppFormatters.currency(resumen.comisionesEnvios),
+                          valueColor: const Color(0xFF7A6354),
+                        ),
+                      ],
                     ],
                     const Divider(height: 18),
                     _FinanceRow(
@@ -721,6 +740,61 @@ class _InventarioScreenState extends State<InventarioScreen>
                 _GananciaTamanoCard(item: item),
                 const SizedBox(height: 10),
               ],
+
+            const SizedBox(height: 18),
+            const SectionHeader(
+              title: 'Comisiones y envíos por vendedor',
+              icon: Icons.badge_outlined,
+            ),
+            const SizedBox(height: 10),
+
+            if (resumen.porVendedor.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'Aún no hay comisiones por ventas ni envíos asignados a vendedores.',
+                    style: TextStyle(color: Color(0xFF7A6354)),
+                  ),
+                ),
+              )
+            else ...[
+              for (final item in resumen.porVendedor) ...[
+                _ComisionVendedorCard(item: item),
+                const SizedBox(height: 10),
+              ],
+              Card(
+                color: AppTheme.softSand,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _FinanceRow(
+                        label: 'Total comisiones por ventas',
+                        value: AppFormatters.currency(resumen.comisionesVentas),
+                      ),
+                      const SizedBox(height: 4),
+                      _FinanceRow(
+                        label: 'Total envíos por vendedor',
+                        value: AppFormatters.currency(resumen.comisionesEnvios),
+                        valueColor: resumen.comisionesEnvios > 0
+                            ? AppTheme.statusOnRouteFg
+                            : AppTheme.deepCocoa,
+                      ),
+                      const Divider(height: 14),
+                      _FinanceRow(
+                        label: 'Total a pagar a vendedores',
+                        value:
+                            AppFormatters.currency(resumen.comisionesTotales),
+                        bold: true,
+                        valueColor: AppTheme.primaryGold,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -1106,6 +1180,115 @@ class _GananciaTamanoCard extends StatelessWidget {
                 valueColor: positiva
                     ? AppTheme.statusDeliveredFg
                     : const Color(0xFFDC2626),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ComisionVendedorCard extends StatelessWidget {
+  const _ComisionVendedorCard({required this.item});
+
+  final ResumenVendedor item;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundColor: AppTheme.softSand,
+                  foregroundColor: AppTheme.primaryGold,
+                  child: Text(
+                    item.vendedor.nombre.isNotEmpty
+                        ? item.vendedor.nombre.substring(0, 1).toUpperCase()
+                        : 'V',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.vendedor.nombre,
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.deepCocoa,
+                        ),
+                      ),
+                      if (!item.vendedor.activo)
+                        const Text(
+                          'Inactivo',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF7A6354),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      AppFormatters.currency(item.totalComision),
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.primaryGold,
+                      ),
+                    ),
+                    const Text(
+                      'Total a pagar',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF7A6354),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            _FinanceRow(
+              label:
+                  'Comisión por ventas (${item.totalPedidos} ped. · ${item.totalRoscas} pzas)',
+              value: AppFormatters.currency(item.comisionVentas),
+              valueColor: item.comisionVentas > 0
+                  ? const Color(0xFFB45309)
+                  : const Color(0xFF7A6354),
+            ),
+            const SizedBox(height: 4),
+            _FinanceRow(
+              label: 'Envíos a domicilio (${item.totalEnvios})',
+              value: AppFormatters.currency(item.comisionEnvios),
+              valueColor: item.comisionEnvios > 0
+                  ? AppTheme.statusOnRouteFg
+                  : const Color(0xFF7A6354),
+            ),
+            if (item.totalVentas > 0) ...[
+              const SizedBox(height: 4),
+              _FinanceRow(
+                label: 'Ventas generadas',
+                value: AppFormatters.currency(item.totalVentas),
+                valueColor: const Color(0xFF7A6354),
               ),
             ],
           ],

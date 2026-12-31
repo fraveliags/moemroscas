@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
@@ -137,6 +139,33 @@ class EscPosTicketBuilder {
     }
   }
 
+  /// Genera comandos nativos ESC/POS (GS ( k) para imprimir un código QR.
+  static List<int> buildQrCodeBytes(
+    String data, {
+    int moduleSize = 5,
+    int errorCorrection = 0x31, // '1' = Nivel M (15%)
+  }) {
+    final payload = utf8.encode(data);
+    final storeLen = payload.length + 3;
+    final pL = storeLen & 0xFF;
+    final pH = (storeLen >> 8) & 0xFF;
+    final size = moduleSize.clamp(3, 8);
+
+    return <int>[
+      // 1. Seleccionar modelo QR 2 (Function 165)
+      0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
+      // 2. Tamaño de módulo (Function 167)
+      0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, size,
+      // 3. Nivel de corrección de errores (Function 169)
+      0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, errorCorrection,
+      // 4. Guardar datos en el área de símbolo (Function 180)
+      0x1D, 0x28, 0x6B, pL, pH, 0x31, 0x50, 0x30,
+      ...payload,
+      // 5. Imprimir el código QR almacenado (Function 181)
+      0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30,
+    ];
+  }
+
   /// Genera el ticket ESC/POS completo para una rosca individual en lista de trabajo.
   static List<int> buildRoscaTicket(
     RoscaTrabajoTicket t, {
@@ -203,7 +232,7 @@ class EscPosTicketBuilder {
       _addWrapped(out, 'TEL: ${t.clienteTelefono!.trim()}', cols);
     }
     _addWrapped(out, 'ENTREGA: ${t.tipoEntrega.label}', cols);
-    _addWrapped(out, 'UBICACION: ${t.ubicacionTexto}', cols);
+    _addWrapped(out, 'UBICACION: ${t.direccionTextoParaTicket}', cols);
 
     if (t.vendedorNombre != null && t.vendedorNombre!.trim().isNotEmpty) {
       _addWrapped(out, 'VENDEDOR: ${t.vendedorNombre!.trim()}', cols);
@@ -240,6 +269,22 @@ class EscPosTicketBuilder {
         : 'RESTA: ${AppFormatters.currency(t.saldoPendiente)}';
     _addLine(out, pagoTexto);
     out.addAll(_cmdBoldOff);
+
+    // Código QR de Google Maps para pedidos a domicilio
+    final qrUrl = t.googleMapsQrUrl;
+    if (qrUrl != null && qrUrl.isNotEmpty) {
+      _addLine(out, sepSingle);
+      out.addAll(_cmdAlignCenter);
+      out.addAll(_cmdBoldOn);
+      _addLine(out, 'ESCANEA PARA GOOGLE MAPS');
+      out.addAll(_cmdBoldOff);
+      final qrModuleSize = width == AnchoPapelTermico.mm80
+          ? (qrUrl.length > 110 ? 5 : 6)
+          : (qrUrl.length > 110 ? 4 : 5);
+      out.addAll(buildQrCodeBytes(qrUrl, moduleSize: qrModuleSize));
+      out.add(0x0A);
+    }
+
     out.addAll(_cmdAlignLeft);
     _addLine(out, sepDouble);
 

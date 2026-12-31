@@ -89,7 +89,7 @@ create index if not exists idx_vendedores_activo_nombre
 
 -- ============================================================================
 -- 3. PEDIDOS
--- Estados soportados: en_preparacion | preparada | en_ruta | entregada
+-- Estados soportados: en_espera | en_preparacion | preparada | en_ruta | entregada
 -- ============================================================================
 create table if not exists public.pedidos (
   id uuid primary key default gen_random_uuid(),
@@ -102,9 +102,9 @@ create table if not exists public.pedidos (
   ubicacion_url text,
   foto_referencia_url text,
   fecha_entrega timestamptz not null,
-  estado text not null default 'en_preparacion'
+  estado text not null default 'en_espera'
     constraint pedidos_estado_check
-    check (estado in ('en_preparacion', 'preparada', 'en_ruta', 'entregada')),
+    check (estado in ('en_espera', 'en_preparacion', 'preparada', 'en_ruta', 'entregada')),
   total numeric(10, 2) not null default 0 check (total >= 0),
   costo_envio numeric(10, 2) not null default 0 check (costo_envio >= 0),
   anticipo numeric(10, 2) not null default 0 check (anticipo >= 0),

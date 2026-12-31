@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
 enum EstadoPedido {
+  enEspera('en_espera', 'En espera'),
   enPreparacion('en_preparacion', 'En preparación'),
   preparada('preparada', 'Preparada'),
   enRuta('en_ruta', 'En ruta'),
@@ -15,13 +16,14 @@ enum EstadoPedido {
   static EstadoPedido fromDb(String? value) {
     return EstadoPedido.values.firstWhere(
       (e) => e.dbValue == value,
-      orElse: () => EstadoPedido.enPreparacion,
+      orElse: () => EstadoPedido.enEspera,
     );
   }
 
   static List<EstadoPedido> estadosPara(TipoEntrega tipoEntrega) {
     if (tipoEntrega == TipoEntrega.domicilio) {
       return const [
+        EstadoPedido.enEspera,
         EstadoPedido.enPreparacion,
         EstadoPedido.preparada,
         EstadoPedido.enRuta,
@@ -29,6 +31,7 @@ enum EstadoPedido {
       ];
     }
     return const [
+      EstadoPedido.enEspera,
       EstadoPedido.enPreparacion,
       EstadoPedido.preparada,
       EstadoPedido.entregada,
@@ -37,6 +40,8 @@ enum EstadoPedido {
 
   EstadoPedido? siguientePara(TipoEntrega tipoEntrega) {
     switch (this) {
+      case EstadoPedido.enEspera:
+        return EstadoPedido.enPreparacion;
       case EstadoPedido.enPreparacion:
         return EstadoPedido.preparada;
       case EstadoPedido.preparada:
@@ -52,6 +57,8 @@ enum EstadoPedido {
 
   String? accionSiguienteLabelPara(TipoEntrega tipoEntrega) {
     switch (this) {
+      case EstadoPedido.enEspera:
+        return 'Pasar a preparación';
       case EstadoPedido.enPreparacion:
         return 'Marcar preparada';
       case EstadoPedido.preparada:
@@ -72,6 +79,8 @@ enum EstadoPedido {
 
   Color get backgroundColor {
     switch (this) {
+      case EstadoPedido.enEspera:
+        return AppTheme.statusWaitingBg;
       case EstadoPedido.enPreparacion:
         return AppTheme.statusPreparingBg;
       case EstadoPedido.preparada:
@@ -85,6 +94,8 @@ enum EstadoPedido {
 
   Color get foregroundColor {
     switch (this) {
+      case EstadoPedido.enEspera:
+        return AppTheme.statusWaitingFg;
       case EstadoPedido.enPreparacion:
         return AppTheme.statusPreparingFg;
       case EstadoPedido.preparada:
@@ -98,6 +109,8 @@ enum EstadoPedido {
 
   IconData get icon {
     switch (this) {
+      case EstadoPedido.enEspera:
+        return Icons.hourglass_top_rounded;
       case EstadoPedido.enPreparacion:
         return Icons.bakery_dining_outlined;
       case EstadoPedido.preparada:
@@ -553,7 +566,7 @@ class NuevoPedidoInput {
           ? null
           : fotoReferenciaUrl?.trim(),
       'fecha_entrega': fechaEntrega.toUtc().toIso8601String(),
-      'estado': EstadoPedido.enPreparacion.dbValue,
+      'estado': EstadoPedido.enEspera.dbValue,
       'total': totalCalculado,
       'costo_envio': costoEnvioEfectivo,
       'anticipo': anticipoFinal,
