@@ -1,0 +1,1533 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../models/compra_inventario.dart';
+import '../models/pedido.dart';
+import '../models/tamano_rosca.dart';
+import '../models/tipo_relleno.dart';
+import '../models/vendedor.dart';
+import '../services/rosca_repository.dart';
+import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
+import '../utils/map_launcher.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/pedido_map_widget.dart';
+
+class NuevoPedidoScreen extends StatefulWidget {
+  const NuevoPedidoScreen({
+    super.key,
+    required this.repository,
+    required this.catalogVersion,
+    this.inventoryVersion = 0,
+    required this.onPedidoCreated,
+    this.onGoToInventario,
+  });
+
+  final RoscaRepository repository;
+  final int catalogVersion;
+  final int inventoryVersion;
+  final void Function(Pedido pedido) onPedidoCreated;
+  final VoidCallback? onGoToInventario;
+
+  @override
+  State<NuevoPedidoScreen> createState() => _NuevoPedidoScreenState();
+}
+
+class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
+  final _formKey = GlobalKey<FormState>();
+
+  // Catálogo, vendedores e inventario
+  List<TamanoRosca> _tamanos = [];
+  List<TipoRelleno> _rellenos = [];
+  List<Vendedor> _vendedores = [];
+  ResumenFinanciero? _resumenInventario;
+  bool _loadingCatalog = true;
+  String? _catalogError;
+
+  // Constructor de ítem actual
+  TamanoRosca? _selectedTamano;
+  TipoRelleno? _selectedRelleno;
+  Vendedor? _selectedVendedor;
+  int _cantidadActual = 1;
+  final TextEditingController _notasItemCtrl = TextEditingController();
+
+  // Carrito de roscas del pedido
+  final List<PedidoItem> _items = [];
+
+  // Datos del cliente, entrega y pago
+  final TextEditingController _clienteNombreCtrl = TextEditingController();
+  final TextEditingController _clienteTelefonoCtrl = TextEditingController();
+  final TextEditingController _direccionCtrl = TextEditingController();
+  final TextEditingController _ubicacionUrlCtrl = TextEditingController();
+  final TextEditingController _costoEnvioCtrl = TextEditingController(text: '0');
+  final TextEditingController _anticipoCtrl = TextEditingController(text: '0');
+  final TextEditingController _notasPedidoCtrl = TextEditingController();
+
+  // Foto de referencia de decoración
+  final ImagePicker _imagePicker = ImagePicker();
+  Uint8List? _fotoBytes;
+  String? _fotoFileName;
+
+  // Ubicación en mapa interactivo
+  LatLng? _selectedCoords;
+  bool _searchingAddress = false;
+
+  TipoEntrega _tipoEntrega = TipoEntrega.recogeTienda;
+  DateTime _fechaEntrega = _defaultDeliveryDateTime();
+  bool _pagado = false;
+  MetodoPago _metodoPagoAnticipo = MetodoPago.efectivo;
+  bool _submitting = false;
+
+  static DateTime _defaultDeliveryDateTime() {
+    final now = DateTime.now();
+    final tomorrow = now.add(const Duration(days: 1));
+    return DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 16, 0);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCatalog();
+  }
+
+  @override
+  void didUpdateWidget(covariant NuevoPedidoScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.catalogVersion != widget.catalogVersion ||
+        oldWidget.inventoryVersion != widget.inventoryVersion) {
+      _loadCatalog();
+    }
+  }
+
+  @override
+  void dispose() {
+    _notasItemCtrl.dispose();
+    _clienteNombreCtrl.dispose();
+    _clienteTelefonoCtrl.dispose();
+    _direccionCtrl.dispose();
+    _ubicacionUrlCtrl.dispose();
+    _costoEnvioCtrl.dispose();
+    _anticipoCtrl.dispose();
+    _notasPedidoCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCatalog() async {
+    setState(() {
+      _loadingCatalog = true;
+      _catalogError = null;
+    });
+    try {
+      final results = await Future.wait([
+        widget.repository.fetchTamanos(onlyActive: true),
+        widget.repository.fetchRellenos(onlyActive: true),
+        widget.repository.fetchResumenInventario(),
+        widget.repository.fetchVendedores(onlyActive: true),
+      ]);
+      if (!mounted) return;
+      final tamanos = results[0] as List<TamanoRosca>;
+      final rellenos = results[1] as List<TipoRelleno>;
+      final resumen = results[2] as ResumenFinanciero;
+      final vendedores = results[3] as List<Vendedor>;
+      setState(() {
+        _tamanos = tamanos;
+        _rellenos = rellenos;
+        _resumenInventario = resumen;
+        _vendedores = vendedores;
+        _selectedTamano = tamanos.any((t) => t.id == _selectedTamano?.id)
+            ? tamanos.firstWhere((t) => t.id == _selectedTamano?.id)
+            : (tamanos.isNotEmpty ? tamanos.first : null);
+        _selectedRelleno = rellenos.any((r) => r.id == _selectedRelleno?.id)
+            ? rellenos.firstWhere((r) => r.id == _selectedRelleno?.id)
+            : (rellenos.isNotEmpty ? rellenos.first : null);
+        _selectedVendedor = vendedores.any((v) => v.id == _selectedVendedor?.id)
+            ? vendedores.firstWhere((v) => v.id == _selectedVendedor?.id)
+            : null;
+        _loadingCatalog = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _catalogError = 'No se pudo cargar el catálogo: $e';
+        _loadingCatalog = false;
+      });
+    }
+  }
+
+  int _disponibleRestantePara(String tamanoId) {
+    final stockActual =
+        _resumenInventario?.disponiblesParaTamano(tamanoId) ?? 0;
+    final enCarrito = _items
+        .where((i) => i.tamanoId == tamanoId)
+        .fold<int>(0, (sum, i) => sum + i.cantidad);
+    return stockActual - enCarrito;
+  }
+
+  double _costoCompraPara(String tamanoId) =>
+      _resumenInventario?.costoPromedioParaTamano(tamanoId) ?? 0;
+
+  double get _precioUnitarioActual {
+    final base = _selectedTamano?.precioBase ?? 0;
+    final extra = _selectedRelleno?.precioExtra ?? 0;
+    return base + extra;
+  }
+
+  double get _subtotalRoscas =>
+      _items.fold<double>(0, (sum, item) => sum + item.subtotal);
+
+  double get _costoEnvioValor {
+    if (_tipoEntrega != TipoEntrega.domicilio) return 0;
+    final parsed =
+        double.tryParse(_costoEnvioCtrl.text.trim().replaceAll(',', '.')) ?? 0;
+    return parsed < 0 ? 0 : parsed;
+  }
+
+  double get _totalPedido => _subtotalRoscas + _costoEnvioValor;
+
+  double get _costoTotalPedido =>
+      _items.fold<double>(0, (sum, item) => sum + item.costoTotal);
+
+  double get _comisionTotalPedido => _selectedVendedor == null
+      ? 0
+      : _items.fold<double>(0, (sum, item) => sum + item.comisionTotal);
+
+  /// El costo de envío se entrega íntegro al vendedor que lleve el pedido en ruta.
+  double get _gananciaEstimadaPedido =>
+      _subtotalRoscas - _costoTotalPedido - _comisionTotalPedido;
+
+  double get _anticipoValor {
+    if (_pagado) return _totalPedido;
+    return double.tryParse(_anticipoCtrl.text.trim().replaceAll(',', '.')) ?? 0;
+  }
+
+  double get _saldoPendiente {
+    final saldo = _totalPedido - _anticipoValor;
+    return saldo < 0 ? 0 : saldo;
+  }
+
+  void _agregarRosca() {
+    final tamano = _selectedTamano;
+    if (tamano == null) {
+      showAppSnackBar(
+        context,
+        'Primero debes dar de alta al menos un tamaño de rosca',
+        isError: true,
+      );
+      return;
+    }
+
+    final disponibles = _disponibleRestantePara(tamano.id);
+    if (disponibles <= 0) {
+      showAppSnackBar(
+        context,
+        'Sin disponibilidad de "${tamano.nombre}". Carga stock en Inventario.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (_cantidadActual > disponibles) {
+      showAppSnackBar(
+        context,
+        'Solo hay $disponibles pieza(s) disponibles de "${tamano.nombre}".',
+        isError: true,
+      );
+      return;
+    }
+
+    final relleno = _selectedRelleno;
+    final precioUnitario = tamano.precioBase + (relleno?.precioExtra ?? 0);
+    final subtotal = precioUnitario * _cantidadActual;
+    final costoUnitario = _costoCompraPara(tamano.id);
+    final costoTotal = costoUnitario * _cantidadActual;
+    final comisionUnitaria = tamano.comisionVenta;
+    final comisionTotal = comisionUnitaria * _cantidadActual;
+
+    setState(() {
+      _items.add(
+        PedidoItem(
+          tamanoId: tamano.id,
+          rellenoId: relleno?.id,
+          tamanoNombre: tamano.nombre,
+          rellenoNombre: relleno?.nombre ?? 'Sin relleno (Tradicional)',
+          precioUnitario: precioUnitario,
+          costoUnitario: costoUnitario,
+          comisionUnitaria: comisionUnitaria,
+          cantidad: _cantidadActual,
+          subtotal: subtotal,
+          costoTotal: costoTotal,
+          comisionTotal: comisionTotal,
+          notasItem: _notasItemCtrl.text.trim().isEmpty
+              ? null
+              : _notasItemCtrl.text.trim(),
+        ),
+      );
+      _cantidadActual = 1;
+      _notasItemCtrl.clear();
+    });
+
+    showAppSnackBar(context, 'Rosca agregada al pedido');
+  }
+
+  void _removeItem(int index) {
+    setState(() {
+      _items.removeAt(index);
+    });
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _fechaEntrega,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 2),
+      helpText: 'Fecha de entrega',
+    );
+    if (picked == null) return;
+    setState(() {
+      _fechaEntrega = DateTime(
+        picked.year,
+        picked.month,
+        picked.day,
+        _fechaEntrega.hour,
+        _fechaEntrega.minute,
+      );
+    });
+  }
+
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(_fechaEntrega),
+      helpText: 'Hora de entrega',
+    );
+    if (picked == null) return;
+    setState(() {
+      _fechaEntrega = DateTime(
+        _fechaEntrega.year,
+        _fechaEntrega.month,
+        _fechaEntrega.day,
+        picked.hour,
+        picked.minute,
+      );
+    });
+  }
+
+  Future<void> _ubicarDireccionEnMapa() async {
+    final address = _direccionCtrl.text.trim();
+    if (address.isEmpty) {
+      showAppSnackBar(
+        context,
+        'Escribe primero la dirección de entrega para ubicarla en el mapa',
+        isError: true,
+      );
+      return;
+    }
+
+    setState(() => _searchingAddress = true);
+    try {
+      final coords = await MapLauncher.geocodeAddress(address);
+      if (!mounted) return;
+      if (coords != null) {
+        setState(() {
+          _selectedCoords = coords;
+          _ubicacionUrlCtrl.text = MapLauncher.googleMapsUrlForCoords(coords);
+        });
+        showAppSnackBar(
+          context,
+          'Domicilio ubicado en el mapa. Puedes ajustar el pin o abrir Google Maps.',
+        );
+      } else {
+        showAppSnackBar(
+          context,
+          'No se encontró el punto exacto; toca el mapa para fijar el pin o pulsa Abrir Google Maps.',
+          isError: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _searchingAddress = false);
+    }
+  }
+
+  Future<void> _pickFotoReferencia(ImageSource source) async {
+    try {
+      final picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 82,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _fotoBytes = bytes;
+        _fotoFileName = picked.name;
+      });
+    } catch (e) {
+      if (mounted) {
+        showAppSnackBar(
+          context,
+          'No se pudo seleccionar la foto: $e',
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _submitPedido() async {
+    if (_items.isEmpty) {
+      showAppSnackBar(
+        context,
+        'Agrega al menos una rosca antes de registrar el pedido',
+        isError: true,
+      );
+      return;
+    }
+
+    if (!_formKey.currentState!.validate()) return;
+
+    final anticipo = _pagado
+        ? _totalPedido
+        : (double.tryParse(_anticipoCtrl.text.trim().replaceAll(',', '.')) ??
+            0);
+
+    if (anticipo < 0) {
+      showAppSnackBar(
+        context,
+        'El anticipo no puede ser negativo',
+        isError: true,
+      );
+      return;
+    }
+
+    setState(() => _submitting = true);
+    try {
+      String? fotoReferenciaUrl;
+      if (_fotoBytes != null) {
+        fotoReferenciaUrl = await widget.repository.uploadFotoReferencia(
+          bytes: _fotoBytes!,
+          fileName: _fotoFileName ?? 'rosca.jpg',
+        );
+      }
+
+      final vendedor = _selectedVendedor;
+      final itemsToSave = _items.map((item) {
+        if (vendedor == null) {
+          return item.copyWith(comisionUnitaria: 0, comisionTotal: 0);
+        }
+        return item;
+      }).toList();
+
+      final input = NuevoPedidoInput(
+        clienteNombre: _clienteNombreCtrl.text.trim(),
+        clienteTelefono: _clienteTelefonoCtrl.text.trim(),
+        tipoEntrega: _tipoEntrega,
+        direccionEntrega: _direccionCtrl.text.trim(),
+        ubicacionUrl: _ubicacionUrlCtrl.text.trim(),
+        fotoReferenciaUrl: fotoReferenciaUrl,
+        fechaEntrega: _fechaEntrega,
+        items: itemsToSave,
+        costoEnvio: _costoEnvioValor,
+        anticipo: anticipo > _totalPedido ? _totalPedido : anticipo,
+        metodoPagoAnticipo:
+            (_pagado || anticipo > 0) ? _metodoPagoAnticipo : null,
+        pagado: _pagado || anticipo >= _totalPedido,
+        vendedorId: vendedor?.id,
+        vendedorNombre: vendedor?.nombre,
+        notas: _notasPedidoCtrl.text.trim(),
+      );
+
+      final created = await widget.repository.createPedido(input);
+      if (!mounted) return;
+
+      // Limpiar formulario para siguiente pedido
+      setState(() {
+        _items.clear();
+        _clienteNombreCtrl.clear();
+        _clienteTelefonoCtrl.clear();
+        _direccionCtrl.clear();
+        _ubicacionUrlCtrl.clear();
+        _selectedCoords = null;
+        _fotoBytes = null;
+        _fotoFileName = null;
+        _costoEnvioCtrl.text = '0';
+        _anticipoCtrl.text = '0';
+        _notasPedidoCtrl.clear();
+        _notasItemCtrl.clear();
+        _selectedVendedor = null;
+        _tipoEntrega = TipoEntrega.recogeTienda;
+        _fechaEntrega = _defaultDeliveryDateTime();
+        _pagado = false;
+        _metodoPagoAnticipo = MetodoPago.efectivo;
+        _cantidadActual = 1;
+        _submitting = false;
+      });
+
+      showAppSnackBar(
+        context,
+        vendedor != null
+            ? 'Pedido ${created.folioLabel} registrado · Comisión ${AppFormatters.currency(created.comisionTotal)} para ${vendedor.nombre}'
+            : 'Pedido ${created.folioLabel} registrado (En preparación)',
+      );
+      widget.onPedidoCreated(created);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      showAppSnackBar(
+        context,
+        'No se pudo guardar el pedido: $e',
+        isError: true,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Levantar Pedido'),
+        actions: [
+          IconButton(
+            tooltip: 'Recargar catálogo',
+            onPressed: _loadCatalog,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_loadingCatalog) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_catalogError != null) {
+      return EmptyStateView(
+        icon: Icons.error_outline,
+        title: 'Error cargando catálogo',
+        subtitle: _catalogError!,
+        actionLabel: 'Reintentar',
+        onAction: _loadCatalog,
+      );
+    }
+    if (_tamanos.isEmpty) {
+      return const EmptyStateView(
+        icon: Icons.donut_large_outlined,
+        title: 'Primero registra los tamaños de rosca',
+        subtitle:
+            'Ve a la pestaña "Tamaños" para dar de alta al menos un tamaño activo antes de levantar pedidos.',
+      );
+    }
+
+    return Form(
+      key: _formKey,
+      child: SingleChildScrollView(
+        key: const Key('nuevo_pedido_scroll'),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+          // -----------------------------------------------------------------
+          // 1. ARMAR ROSCA
+          // -----------------------------------------------------------------
+          const SectionHeader(
+            title: '1. Arma tu rosca',
+            icon: Icons.bakery_dining_outlined,
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Tamaño de rosca',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.deepCocoa,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _tamanos.map((tamano) {
+                      final selected = _selectedTamano?.id == tamano.id;
+                      final disp = _disponibleRestantePara(tamano.id);
+                      final sinStock = disp <= 0;
+                      return ChoiceChip(
+                        selected: selected,
+                        avatar: Icon(
+                          sinStock
+                              ? Icons.cancel_outlined
+                              : Icons.check_circle_outline,
+                          size: 16,
+                          color: sinStock
+                              ? const Color(0xFFDC2626)
+                              : (disp <= 3
+                                  ? AppTheme.statusPreparingFg
+                                  : AppTheme.statusDeliveredFg),
+                        ),
+                        label: Text(
+                          sinStock
+                              ? '${tamano.nombre} · Agotada'
+                              : '${tamano.nombre} · ${AppFormatters.currency(tamano.precioBase)} · $disp',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onSelected: (_) => setState(() {
+                          _selectedTamano = tamano;
+                          final nextDisp = _disponibleRestantePara(tamano.id);
+                          if (nextDisp > 0 && _cantidadActual > nextDisp) {
+                            _cantidadActual = nextDisp;
+                          } else if (nextDisp <= 0) {
+                            _cantidadActual = 1;
+                          }
+                        }),
+                      );
+                    }).toList(),
+                  ),
+                  if (_selectedTamano != null) ...[
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (context) {
+                        final selected = _selectedTamano!;
+                        final disp = _disponibleRestantePara(selected.id);
+                        final costoCompra = _costoCompraPara(selected.id);
+                        final sinStock = disp <= 0;
+                        final stockBajo = disp > 0 && disp <= 3;
+
+                        return Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: sinStock
+                                ? const Color(0xFFFEE2E2)
+                                : (stockBajo
+                                    ? AppTheme.statusPreparingBg
+                                    : AppTheme.statusDeliveredBg),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                sinStock
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.inventory_2_outlined,
+                                size: 18,
+                                color: sinStock
+                                    ? const Color(0xFFDC2626)
+                                    : (stockBajo
+                                        ? AppTheme.statusPreparingFg
+                                        : AppTheme.statusDeliveredFg),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      sinStock
+                                          ? 'Sin disponibilidad de "${selected.nombre}"'
+                                          : 'Disponibles: $disp pieza(s) · ${selected.porciones} porc. · ${selected.cantidadMunecos} muñ.',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: sinStock
+                                            ? const Color(0xFF991B1B)
+                                            : (stockBajo
+                                                ? AppTheme.statusPreparingFg
+                                                : AppTheme.statusDeliveredFg),
+                                      ),
+                                    ),
+                                    if (sinStock)
+                                      const Text(
+                                        'Carga compras en Inventario para poder vender este tamaño.',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: Color(0xFF991B1B),
+                                        ),
+                                      )
+                                    else if (costoCompra > 0)
+                                      Text(
+                                        'Costo compra: ${AppFormatters.currency(costoCompra)} · Ganancia est.: ${AppFormatters.currency(_precioUnitarioActual - costoCompra)}/pz',
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: AppTheme.deepCocoa,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              if (sinStock && widget.onGoToInventario != null)
+                                TextButton(
+                                  onPressed: widget.onGoToInventario,
+                                  child: const Text('Surtir'),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Tipo de relleno',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.deepCocoa,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (_rellenos.isEmpty)
+                        const ChoiceChip(
+                          selected: true,
+                          label: Text(
+                            'Sin relleno (Tradicional) · \$0.00',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onSelected: null,
+                        )
+                      else ...[
+                        ..._rellenos.map((relleno) {
+                          final selected = _selectedRelleno?.id == relleno.id;
+                          final extraText = relleno.precioExtra == 0
+                              ? 'Incluido'
+                              : '+${AppFormatters.currency(relleno.precioExtra)}';
+                          return ChoiceChip(
+                            selected: selected,
+                            label: Text('${relleno.nombre} ($extraText)'),
+                            onSelected: (_) =>
+                                setState(() => _selectedRelleno = relleno),
+                          );
+                        }),
+                        if (_rellenos.every((r) => r.precioExtra > 0))
+                          ChoiceChip(
+                            selected: _selectedRelleno == null,
+                            label: const Text('Sin relleno (Tradicional)'),
+                            onSelected: (_) =>
+                                setState(() => _selectedRelleno = null),
+                          ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Text(
+                        'Cantidad:',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.deepCocoa,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: AppTheme.softSand,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: _cantidadActual > 1
+                                  ? () => setState(() => _cantidadActual--)
+                                  : null,
+                              icon: const Icon(Icons.remove),
+                            ),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              child: Text(
+                                '$_cantidadActual',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                final maxDisp = _selectedTamano != null
+                                    ? _disponibleRestantePara(
+                                        _selectedTamano!.id,
+                                      )
+                                    : 0;
+                                if (_cantidadActual >= maxDisp) {
+                                  showAppSnackBar(
+                                    context,
+                                    maxDisp <= 0
+                                        ? 'No hay disponibilidad en inventario para este tamaño'
+                                        : 'Solo hay $maxDisp pieza(s) disponibles',
+                                    isError: true,
+                                  );
+                                  return;
+                                }
+                                setState(() => _cantidadActual++);
+                              },
+                              icon: const Icon(Icons.add),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            const Text(
+                              'Subtotal',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0xFF7A6354),
+                              ),
+                            ),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                AppFormatters.currency(
+                                  _precioUnitarioActual * _cantidadActual,
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.primaryGold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _notasItemCtrl,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Notas para esta rosca (opcional)',
+                      hintText: 'Ej. Sin ate verde, 2 muñecos extra',
+                      prefixIcon: Icon(Icons.edit_note_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: (_selectedTamano != null &&
+                            _disponibleRestantePara(_selectedTamano!.id) > 0)
+                        ? _agregarRosca
+                        : null,
+                    icon: const Icon(Icons.add_shopping_cart),
+                    label: Text(
+                      (_selectedTamano != null &&
+                              _disponibleRestantePara(_selectedTamano!.id) <= 0)
+                          ? 'Sin stock disponible'
+                          : 'Agregar rosca al pedido',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // -----------------------------------------------------------------
+          // 2. CARRITO DEL PEDIDO
+          // -----------------------------------------------------------------
+          SectionHeader(
+            title: '2. Roscas en el pedido (${_items.length})',
+            icon: Icons.shopping_bag_outlined,
+            trailing: _items.isNotEmpty
+                ? Text(
+                    AppFormatters.currency(_totalPedido),
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.primaryGold,
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(height: 10),
+          if (_items.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: const [
+                    Icon(Icons.info_outline, color: Color(0xFF7A6354)),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Aún no agregas roscas. Selecciona un tamaño, relleno y pulsa "Agregar rosca al pedido".',
+                        style: TextStyle(color: Color(0xFF7A6354)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            Card(
+              child: Column(
+                children: [
+                  for (int i = 0; i < _items.length; i++) ...[
+                    if (i > 0) const Divider(height: 1),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      leading: CircleAvatar(
+                        backgroundColor: AppTheme.softSand,
+                        foregroundColor: AppTheme.deepCocoa,
+                        child: Text(
+                          '${_items[i].cantidad}x',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        '${_items[i].tamanoNombre} · ${_items[i].rellenoNombre}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${AppFormatters.currency(_items[i].precioUnitario)} c/u',
+                          ),
+                          if (_items[i].notasItem != null)
+                            Text(
+                              'Nota: ${_items[i].notasItem!}',
+                              style: const TextStyle(
+                                fontStyle: FontStyle.italic,
+                                color: AppTheme.primaryGold,
+                              ),
+                            ),
+                        ],
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            AppFormatters.currency(_items[i].subtotal),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.deepCocoa,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Quitar',
+                            onPressed: () => _removeItem(i),
+                            icon: const Icon(
+                              Icons.close,
+                              size: 20,
+                              color: Color(0xFFDC2626),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+          const SizedBox(height: 18),
+
+          // -----------------------------------------------------------------
+          // 3. DATOS DEL CLIENTE, VENDEDOR Y ENTREGA
+          // -----------------------------------------------------------------
+          const SectionHeader(
+            title: '3. Cliente, vendedor y entrega',
+            icon: Icons.person_outline,
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_vendedores.isNotEmpty) ...[
+                    const Text(
+                      'Vendedor que realiza la venta',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.deepCocoa,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          selected: _selectedVendedor == null,
+                          label: const Text('Venta directa'),
+                          onSelected: (_) =>
+                              setState(() => _selectedVendedor = null),
+                        ),
+                        ..._vendedores.map((v) {
+                          return ChoiceChip(
+                            selected: _selectedVendedor?.id == v.id,
+                            avatar: const Icon(Icons.badge_outlined, size: 16),
+                            label: Text(v.nombre),
+                            onSelected: (_) =>
+                                setState(() => _selectedVendedor = v),
+                          );
+                        }),
+                      ],
+                    ),
+                    if (_selectedVendedor != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.softSand,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.badge_outlined,
+                              size: 16,
+                              color: AppTheme.primaryGold,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Comisión automática para ${_selectedVendedor!.nombre}: ${AppFormatters.currency(_comisionTotalPedido)}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.deepCocoa,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                  ],
+                  TextFormField(
+                    controller: _clienteNombreCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'Nombre del cliente *',
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
+                    validator: (v) => v == null || v.trim().isEmpty
+                        ? 'Ingresa el nombre del cliente'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _clienteTelefonoCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Teléfono / WhatsApp',
+                      hintText: 'Ej. 55 1234 5678',
+                      prefixIcon: Icon(Icons.phone_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SegmentedButton<TipoEntrega>(
+                    segments: const [
+                      ButtonSegment(
+                        value: TipoEntrega.recogeTienda,
+                        icon: Icon(Icons.storefront_outlined),
+                        label: Text('Recoge en tienda'),
+                      ),
+                      ButtonSegment(
+                        value: TipoEntrega.domicilio,
+                        icon: Icon(Icons.delivery_dining_outlined),
+                        label: Text('A domicilio'),
+                      ),
+                    ],
+                    selected: {_tipoEntrega},
+                    onSelectionChanged: (set) =>
+                        setState(() => _tipoEntrega = set.first),
+                  ),
+                  if (_tipoEntrega == TipoEntrega.domicilio) ...[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _direccionCtrl,
+                      maxLines: 2,
+                      textCapitalization: TextCapitalization.sentences,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Dirección de entrega *',
+                        hintText: 'Calle, número, colonia y referencias',
+                        prefixIcon: const Icon(Icons.location_on_outlined),
+                        suffixIcon: _direccionCtrl.text.trim().isNotEmpty
+                            ? IconButton(
+                                tooltip: 'Ubicar domicilio en el mapa',
+                                onPressed: _searchingAddress
+                                    ? null
+                                    : _ubicarDireccionEnMapa,
+                                icon: const Icon(
+                                  Icons.search,
+                                  color: AppTheme.primaryGold,
+                                ),
+                              )
+                            : null,
+                      ),
+                      validator: (v) {
+                        if (_tipoEntrega == TipoEntrega.domicilio &&
+                            (v == null || v.trim().isEmpty)) {
+                          return 'Ingresa la dirección de entrega';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    PedidoMapWidget(
+                      selectedPoint: _selectedCoords,
+                      direccion: _direccionCtrl.text.trim(),
+                      ubicacionUrl: _ubicacionUrlCtrl.text.trim(),
+                      interactive: true,
+                      searchingAddress: _searchingAddress,
+                      onSearchAddress: _ubicarDireccionEnMapa,
+                      onPointSelected: (latLng) {
+                        setState(() {
+                          _selectedCoords = latLng;
+                          _ubicacionUrlCtrl.text =
+                              MapLauncher.googleMapsUrlForCoords(latLng);
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _ubicacionUrlCtrl,
+                      keyboardType: TextInputType.url,
+                      onChanged: (value) {
+                        final parsed = MapLauncher.tryParseCoordinates(value);
+                        setState(() {
+                          if (parsed != null) {
+                            _selectedCoords = parsed;
+                          }
+                        });
+                      },
+                      decoration: InputDecoration(
+                        labelText: 'Ubicación en mapa (link o coordenadas)',
+                        hintText:
+                            'Se llena al tocar el mapa o pega link de Google Maps',
+                        prefixIcon: const Icon(Icons.map_outlined),
+                        suffixIcon: (_ubicacionUrlCtrl.text.trim().isNotEmpty ||
+                                _direccionCtrl.text.trim().isNotEmpty)
+                            ? IconButton(
+                                tooltip: 'Abrir en Google Maps',
+                                onPressed: () => MapLauncher.openLocation(
+                                  context,
+                                  ubicacionUrl: _ubicacionUrlCtrl.text.trim(),
+                                  direccionEntrega: _direccionCtrl.text.trim(),
+                                  coords: _selectedCoords,
+                                ),
+                                icon: const Icon(
+                                  Icons.open_in_new,
+                                  color: AppTheme.primaryGold,
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _costoEnvioCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Costo de envío (MXN)',
+                        hintText: 'Ej. 50.00 (se asignará al vendedor en ruta)',
+                        prefixIcon: Icon(Icons.delivery_dining_outlined),
+                      ),
+                      validator: (v) {
+                        if (_tipoEntrega != TipoEntrega.domicilio) return null;
+                        if (v == null || v.trim().isEmpty) return null;
+                        final parsed = double.tryParse(
+                          v.trim().replaceAll(',', '.'),
+                        );
+                        if (parsed == null || parsed < 0) {
+                          return 'Ingresa un costo de envío válido';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _pickDate,
+                          icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                          label: Text(AppFormatters.shortDate(_fechaEntrega)),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _pickTime,
+                          icon: const Icon(Icons.schedule_outlined, size: 18),
+                          label: Text(AppFormatters.time12h(_fechaEntrega)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // -----------------------------------------------------------------
+          // 4. PAGO Y NOTAS GENERALES
+          // -----------------------------------------------------------------
+          const SectionHeader(
+            title: '4. Pago y notas',
+            icon: Icons.payments_outlined,
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Pedido liquidado (Pagado completo)',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    value: _pagado,
+                    onChanged: (v) => setState(() {
+                      _pagado = v;
+                      if (v) {
+                        _anticipoCtrl.text = _totalPedido.toStringAsFixed(2);
+                      }
+                    }),
+                  ),
+                  if (!_pagado) ...[
+                    const SizedBox(height: 6),
+                    TextFormField(
+                      controller: _anticipoCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Anticipo recibido (MXN)',
+                        prefixIcon: Icon(Icons.attach_money),
+                      ),
+                    ),
+                    if (_totalPedido > 0) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          ActionChip(
+                            label: const Text('Sin anticipo (\$0)'),
+                            onPressed: () =>
+                                setState(() => _anticipoCtrl.text = '0'),
+                          ),
+                          ActionChip(
+                            label: Text(
+                              '50% (${AppFormatters.currency(_totalPedido / 2)})',
+                            ),
+                            onPressed: () => setState(
+                              () => _anticipoCtrl.text =
+                                  (_totalPedido / 2).toStringAsFixed(2),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                  if (_pagado || _anticipoValor > 0) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      _pagado
+                          ? 'Método de pago recibido'
+                          : 'Método de pago del anticipo',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        color: AppTheme.deepCocoa,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedButton<MetodoPago>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: MetodoPago.efectivo,
+                          icon: Icon(Icons.payments_outlined, size: 17),
+                          label: Text('Efectivo'),
+                        ),
+                        ButtonSegment(
+                          value: MetodoPago.transferencia,
+                          icon: Icon(Icons.account_balance_outlined, size: 17),
+                          label: Text('Transferencia'),
+                        ),
+                      ],
+                      selected: {_metodoPagoAnticipo},
+                      onSelectionChanged: (set) =>
+                          setState(() => _metodoPagoAnticipo = set.first),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.softSand,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      children: [
+                        if (_costoEnvioValor > 0) ...[
+                          _PaymentRow(
+                            label: 'Subtotal roscas',
+                            value: AppFormatters.currency(_subtotalRoscas),
+                          ),
+                          const SizedBox(height: 4),
+                          _PaymentRow(
+                            label: 'Costo de envío (comisión reparto)',
+                            value: AppFormatters.currency(_costoEnvioValor),
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+                        _PaymentRow(
+                          label: 'Total del pedido',
+                          value: AppFormatters.currency(_totalPedido),
+                          bold: true,
+                        ),
+                        const SizedBox(height: 4),
+                        _PaymentRow(
+                          label: 'Anticipo',
+                          value: AppFormatters.currency(_anticipoValor),
+                        ),
+                        const Divider(height: 14),
+                        _PaymentRow(
+                          label: 'Saldo pendiente',
+                          value: AppFormatters.currency(_saldoPendiente),
+                          bold: true,
+                          highlightColor: _saldoPendiente == 0
+                              ? AppTheme.statusDeliveredFg
+                              : AppTheme.statusPreparingFg,
+                        ),
+                        if (_selectedVendedor != null) ...[
+                          const SizedBox(height: 4),
+                          _PaymentRow(
+                            label: 'Comisión (${_selectedVendedor!.nombre})',
+                            value: AppFormatters.currency(_comisionTotalPedido),
+                            highlightColor: AppTheme.primaryGold,
+                          ),
+                        ],
+                        if (_costoTotalPedido > 0 ||
+                            _comisionTotalPedido > 0) ...[
+                          const SizedBox(height: 4),
+                          _PaymentRow(
+                            label: 'Ganancia estimada del pedido',
+                            value: AppFormatters.currency(
+                              _gananciaEstimadaPedido,
+                            ),
+                            highlightColor: _gananciaEstimadaPedido >= 0
+                                ? AppTheme.statusDeliveredFg
+                                : const Color(0xFFDC2626),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _notasPedidoCtrl,
+                    maxLines: 2,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Notas generales del pedido (opcional)',
+                      hintText: 'Ej. Avisar por WhatsApp cuando esté lista',
+                      prefixIcon: Icon(Icons.notes_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Foto de referencia de decoración (opcional)',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                      color: AppTheme.deepCocoa,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Sube la foto que mandó el cliente para asegurar la decoración correcta.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF7A6354),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_fotoBytes != null) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.memory(
+                        _fotoBytes!,
+                        height: 180,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () =>
+                                _pickFotoReferencia(ImageSource.gallery),
+                            icon: const Icon(
+                              Icons.photo_library_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Cambiar foto'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFDC2626),
+                            side: const BorderSide(color: Color(0xFFFCA5A5)),
+                          ),
+                          onPressed: () => setState(() {
+                            _fotoBytes = null;
+                            _fotoFileName = null;
+                          }),
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          label: const Text('Quitar'),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () =>
+                                _pickFotoReferencia(ImageSource.gallery),
+                            icon: const Icon(
+                              Icons.photo_library_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Galería'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () =>
+                                _pickFotoReferencia(ImageSource.camera),
+                            icon: const Icon(
+                              Icons.camera_alt_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('Cámara'),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          FilledButton.icon(
+            onPressed: _submitting ? null : _submitPedido,
+            icon: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.check_circle_outline),
+            label: Text(
+              _submitting
+                  ? 'Guardando pedido...'
+                  : 'Registrar pedido (${AppFormatters.currency(_totalPedido)})',
+            ),
+          ),
+        ],
+      ),
+      ),
+    );
+  }
+}
+
+class _PaymentRow extends StatelessWidget {
+  const _PaymentRow({
+    required this.label,
+    required this.value,
+    this.bold = false,
+    this.highlightColor,
+  });
+
+  final String label;
+  final String value;
+  final bool bold;
+  final Color? highlightColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+              color: AppTheme.deepCocoa,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          value,
+          style: TextStyle(
+            fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+            fontSize: bold ? 15.5 : 14,
+            color: highlightColor ?? AppTheme.deepCocoa,
+          ),
+        ),
+      ],
+    );
+  }
+}
