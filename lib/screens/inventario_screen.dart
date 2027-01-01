@@ -44,7 +44,7 @@ class _InventarioScreenState extends State<InventarioScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this)
+    _tabController = TabController(length: 5, vsync: this)
       ..addListener(() {
         if (!_tabController.indexIsChanging && mounted) {
           setState(() {});
@@ -126,6 +126,7 @@ class _InventarioScreenState extends State<InventarioScreen>
   Future<void> _openCompraForm({
     CompraInventario? existing,
     TamanoRosca? preselectedTamano,
+    int? initialCantidad,
   }) async {
     final resumen = _resumen;
     if (resumen == null) return;
@@ -153,6 +154,7 @@ class _InventarioScreenState extends State<InventarioScreen>
         resumen: resumen,
         existing: existing,
         preselectedTamano: preselectedTamano,
+        initialCantidad: initialCantidad,
       ),
     );
 
@@ -224,7 +226,10 @@ class _InventarioScreenState extends State<InventarioScreen>
       );
     }
 
-    final showCompraFab = _tabController.index == 0 || _tabController.index == 1;
+    final showCompraFab = _tabController.index == 0 ||
+        _tabController.index == 1 ||
+        _tabController.index == 2;
+    final backorderTotal = _resumen?.totalRoscasBackorder ?? 0;
 
     return Scaffold(
       appBar: AppBar(
@@ -247,16 +252,34 @@ class _InventarioScreenState extends State<InventarioScreen>
           labelColor: AppTheme.primaryGold,
           unselectedLabelColor: const Color(0xFF7A6354),
           indicatorColor: AppTheme.primaryGold,
-          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 2),
           labelStyle: const TextStyle(
-            fontSize: 12.5,
+            fontSize: 11.5,
             fontWeight: FontWeight.w700,
           ),
-          tabs: const [
-            Tab(text: 'Stock'),
-            Tab(text: 'Compras'),
-            Tab(text: 'Insumos'),
-            Tab(text: 'Ganancias'),
+          tabs: [
+            const Tab(
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Stock')),
+            ),
+            Tab(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  backorderTotal > 0
+                      ? 'Backorder ($backorderTotal)'
+                      : 'Backorder',
+                ),
+              ),
+            ),
+            const Tab(
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Compras')),
+            ),
+            const Tab(
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Insumos')),
+            ),
+            const Tab(
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Ganancias')),
+            ),
           ],
         ),
       ),
@@ -272,6 +295,7 @@ class _InventarioScreenState extends State<InventarioScreen>
         controller: _tabController,
         children: [
           _buildDataTab((resumen) => _buildStockSlivers(resumen)),
+          _buildDataTab((resumen) => _buildBackorderSlivers(resumen)),
           _buildDataTab((resumen) => _buildComprasSlivers(resumen)),
           GastosInsumosScreen(
             repository: widget.repository,
@@ -456,10 +480,60 @@ class _InventarioScreenState extends State<InventarioScreen>
                   fg: AppTheme.statusPreparingFg,
                 ),
               ),
+              if (resumen.tieneBackorder) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => _tabController.animateTo(1),
+                    child: _SummaryMetricTile(
+                      label: 'Backorder',
+                      value: '${resumen.totalRoscasBackorder}',
+                      bg: const Color(0xFFFEE2E2),
+                      fg: const Color(0xFFDC2626),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       ),
+      if (resumen.tieneBackorder)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Card(
+              color: const Color(0xFFFFF7ED),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: Color(0xFFFDBA74)),
+              ),
+              child: ListTile(
+                leading: const Icon(
+                  Icons.schedule_rounded,
+                  color: Color(0xFFC2410C),
+                ),
+                title: Text(
+                  'Tienes ${resumen.totalRoscasBackorder} rosca(s) en backorder',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: Color(0xFF9A3412),
+                  ),
+                ),
+                subtitle: Text(
+                  'En ${resumen.tamanosEnBackorder.length} tamaño(s) · Inversión est.: ${AppFormatters.currency(resumen.inversionEstimadaBackorder)}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: TextButton(
+                  onPressed: () => _tabController.animateTo(1),
+                  child: const Text('Ver resumen'),
+                ),
+              ),
+            ),
+          ),
+        ),
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
         sliver: SliverList.separated(
@@ -469,9 +543,194 @@ class _InventarioScreenState extends State<InventarioScreen>
             final item = resumen.porTamano[index];
             return _StockTamanoCard(
               item: item,
-              onSurtir: () => _openCompraForm(preselectedTamano: item.tamano),
+              onSurtir: () => _openCompraForm(
+                preselectedTamano: item.tamano,
+                initialCantidad: item.enBackorder ? item.backorder : null,
+              ),
             );
           },
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildBackorderSlivers(ResumenFinanciero resumen) {
+    if (!resumen.tieneBackorder) {
+      return const [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: EmptyStateView(
+            icon: Icons.check_circle_outline_rounded,
+            title: 'Sin roscas en backorder',
+            subtitle:
+                'Todas las roscas vendidas están cubiertas por tu inventario actual. Cuando levantes pedidos sin existencia aparecerán aquí.',
+          ),
+        ),
+      ];
+    }
+
+    final enBackorder = resumen.tamanosEnBackorder;
+    final desgloseRellenos = resumen.desgloseBackorderPorRelleno;
+
+    return [
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+        sliver: SliverList.list(
+          children: [
+            Card(
+              color: const Color(0xFFFFF7ED),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: const BorderSide(color: Color(0xFFFDBA74)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFED7AA),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.schedule_rounded,
+                            color: Color(0xFFC2410C),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Resumen de Backorder',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF9A3412),
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${resumen.totalRoscasBackorder} rosca(s) vendidas pendientes de surtir',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.deepCocoa,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _SummaryMetricTile(
+                            label: 'Por surtir',
+                            value: '${resumen.totalRoscasBackorder}',
+                            bg: const Color(0xFFFEE2E2),
+                            fg: const Color(0xFFDC2626),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _SummaryMetricTile(
+                            label: 'Tamaños',
+                            value: '${enBackorder.length}',
+                            bg: AppTheme.statusPreparingBg,
+                            fg: AppTheme.statusPreparingFg,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _FinanceRow(
+                      label: 'Inversión est. para cubrir backorder',
+                      value: AppFormatters.currency(
+                        resumen.inversionEstimadaBackorder,
+                      ),
+                      bold: true,
+                      valueColor: const Color(0xFFC2410C),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Al cargar tus compras de ${CompraInventario.defaultProveedor}, el backorder se descontará automáticamente.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xFF7A6354),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const SectionHeader(
+              title: 'Roscas por comprar (por tamaño)',
+              icon: Icons.shopping_cart_checkout_rounded,
+            ),
+            const SizedBox(height: 10),
+            for (final item in enBackorder) ...[
+              _BackorderTamanoCard(
+                item: item,
+                onSurtir: () => _openCompraForm(
+                  preselectedTamano: item.tamano,
+                  initialCantidad: item.backorder,
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (desgloseRellenos.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const SectionHeader(
+                title: 'Rellenos pedidos en tamaños con backorder',
+                icon: Icons.bakery_dining_outlined,
+              ),
+              const SizedBox(height: 10),
+              Card(
+                child: Column(
+                  children: [
+                    for (int i = 0; i < desgloseRellenos.length; i++) ...[
+                      if (i > 0) const Divider(height: 1),
+                      ListTile(
+                        dense: true,
+                        leading: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: AppTheme.statusPreparingBg,
+                          foregroundColor: AppTheme.statusPreparingFg,
+                          child: Text(
+                            '${desgloseRellenos[i].cantidadVendida}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          '${desgloseRellenos[i].tamanoNombre} · ${desgloseRellenos[i].rellenoNombre}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${desgloseRellenos[i].pedidosCount} pedido(s) · ${desgloseRellenos[i].cantidadVendida} pieza(s) vendidas',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     ];
@@ -1014,12 +1273,14 @@ class _StockTamanoCard extends StatelessWidget {
     final Color badgeFg;
     final String badgeText;
 
-    if (item.disponibles <= 0) {
+    if (item.enBackorder) {
       badgeBg = const Color(0xFFFEE2E2);
       badgeFg = const Color(0xFFDC2626);
-      badgeText = item.disponibles < 0
-          ? 'Déficit (${item.disponibles})'
-          : 'Sin stock (0)';
+      badgeText = 'Backorder (${item.backorder})';
+    } else if (item.disponibles <= 0) {
+      badgeBg = AppTheme.statusPreparingBg;
+      badgeFg = AppTheme.statusPreparingFg;
+      badgeText = 'Sin stock (0)';
     } else if (item.stockBajo) {
       badgeBg = AppTheme.statusPreparingBg;
       badgeFg = AppTheme.statusPreparingFg;
@@ -1133,7 +1394,132 @@ class _StockTamanoCard extends StatelessWidget {
                 FilledButton.tonalIcon(
                   onPressed: onSurtir,
                   icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Surtir'),
+                  label: Text(
+                    item.enBackorder ? 'Surtir (+${item.backorder})' : 'Surtir',
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BackorderTamanoCard extends StatelessWidget {
+  const _BackorderTamanoCard({
+    required this.item,
+    required this.onSurtir,
+  });
+
+  final ResumenInventarioTamano item;
+  final VoidCallback onSurtir;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    item.tamano.nombre,
+                    style: const TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.deepCocoa,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEE2E2),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'Faltan ${item.backorder} pz',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFFDC2626),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.warmCream,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.borderWarm),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _MiniStat(
+                      label: 'Vendidas',
+                      value: '${item.vendidas}',
+                    ),
+                  ),
+                  Expanded(
+                    child: _MiniStat(
+                      label: 'Compradas',
+                      value: '${item.compradas}',
+                    ),
+                  ),
+                  Expanded(
+                    child: _MiniStat(
+                      label: 'En backorder',
+                      value: '${item.backorder}',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.costoPromedioCompra > 0
+                            ? 'Costo compra/pz: ${AppFormatters.currency(item.costoPromedioCompra)}'
+                            : 'Sin precio de compra definido',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF7A6354),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (item.inversionEstimadaBackorder > 0)
+                        Text(
+                          'Inversión est.: ${AppFormatters.currency(item.inversionEstimadaBackorder)}',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFC2410C),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                FilledButton.icon(
+                  onPressed: onSurtir,
+                  icon: const Icon(Icons.add_box_outlined, size: 18),
+                  label: Text('Surtir ${item.backorder} pz'),
                 ),
               ],
             ),
@@ -1525,12 +1911,14 @@ class _CompraFormSheet extends StatefulWidget {
     required this.resumen,
     this.existing,
     this.preselectedTamano,
+    this.initialCantidad,
   });
 
   final List<TamanoRosca> tamanos;
   final ResumenFinanciero resumen;
   final CompraInventario? existing;
   final TamanoRosca? preselectedTamano;
+  final int? initialCantidad;
 
   @override
   State<_CompraFormSheet> createState() => _CompraFormSheetState();
@@ -1562,7 +1950,11 @@ class _CompraFormSheetState extends State<_CompraFormSheet> {
     }
 
     _cantidadCtrl = TextEditingController(
-      text: e != null ? '${e.cantidad}' : '',
+      text: e != null
+          ? '${e.cantidad}'
+          : (widget.initialCantidad != null && widget.initialCantidad! > 0
+              ? '${widget.initialCantidad}'
+              : ''),
     );
     _notasCtrl = TextEditingController(text: e?.notas ?? '');
     _fechaCompra = e?.fechaCompra ?? DateTime.now();

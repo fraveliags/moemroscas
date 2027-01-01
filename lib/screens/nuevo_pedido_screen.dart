@@ -325,23 +325,10 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
     }
 
     final disponibles = _disponibleRestantePara(tamano.id);
-    if (disponibles <= 0) {
-      showAppSnackBar(
-        context,
-        'Sin disponibilidad de "${tamano.nombre}". Carga stock en Inventario.',
-        isError: true,
-      );
-      return;
-    }
-
-    if (_cantidadActual > disponibles) {
-      showAppSnackBar(
-        context,
-        'Solo hay $disponibles pieza(s) disponibles de "${tamano.nombre}".',
-        isError: true,
-      );
-      return;
-    }
+    final cubiertasConStock = disponibles > 0
+        ? (_cantidadActual <= disponibles ? _cantidadActual : disponibles)
+        : 0;
+    final piezasEnBackorder = _cantidadActual - cubiertasConStock;
 
     String? rellenoId;
     String rellenoNombre;
@@ -381,6 +368,7 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
     final comisionUnitaria = tamano.comisionVenta;
     final comisionTotal = comisionUnitaria * _cantidadActual;
 
+    final cantAgregada = _cantidadActual;
     setState(() {
       _items.add(
         PedidoItem(
@@ -404,7 +392,19 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
       _notasItemCtrl.clear();
     });
 
-    showAppSnackBar(context, 'Rosca agregada al pedido');
+    if (piezasEnBackorder <= 0) {
+      showAppSnackBar(context, 'Rosca agregada al pedido');
+    } else if (cubiertasConStock == 0) {
+      showAppSnackBar(
+        context,
+        'Agregada en backorder ($cantAgregada× ${tamano.nombre}) · Pendiente de surtir',
+      );
+    } else {
+      showAppSnackBar(
+        context,
+        'Agregadas $cantAgregada× ${tamano.nombre} ($cubiertasConStock de stock, $piezasEnBackorder en backorder)',
+      );
+    }
   }
 
   void _removeItem(int index) {
@@ -899,34 +899,31 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                     children: _tamanos.map((tamano) {
                       final selected = _selectedTamano?.id == tamano.id;
                       final disp = _disponibleRestantePara(tamano.id);
-                      final sinStock = disp <= 0;
+                      final enBackorder = disp <= 0;
+                      final backorderCount = disp < 0 ? -disp : 0;
                       return ChoiceChip(
                         selected: selected,
                         avatar: Icon(
-                          sinStock
-                              ? Icons.cancel_outlined
+                          enBackorder
+                              ? Icons.schedule_rounded
                               : Icons.check_circle_outline,
                           size: 16,
-                          color: sinStock
-                              ? const Color(0xFFDC2626)
+                          color: enBackorder
+                              ? AppTheme.statusPreparingFg
                               : (disp <= 3
                                   ? AppTheme.statusPreparingFg
                                   : AppTheme.statusDeliveredFg),
                         ),
                         label: Text(
-                          sinStock
-                              ? '${tamano.nombre} · Agotada'
+                          enBackorder
+                              ? (backorderCount > 0
+                                  ? '${tamano.nombre} · ${AppFormatters.currency(tamano.precioBase)} · BO $backorderCount'
+                                  : '${tamano.nombre} · ${AppFormatters.currency(tamano.precioBase)} · Backorder')
                               : '${tamano.nombre} · ${AppFormatters.currency(tamano.precioBase)} · $disp',
                           overflow: TextOverflow.ellipsis,
                         ),
                         onSelected: (_) => setState(() {
                           _selectedTamano = tamano;
-                          final nextDisp = _disponibleRestantePara(tamano.id);
-                          if (nextDisp > 0 && _cantidadActual > nextDisp) {
-                            _cantidadActual = nextDisp;
-                          } else if (nextDisp <= 0) {
-                            _cantidadActual = 1;
-                          }
                         }),
                       );
                     }).toList(),
@@ -939,30 +936,49 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                         final disp = _disponibleRestantePara(selected.id);
                         final costoCompra = _costoCompraPara(selected.id);
                         final sinStock = disp <= 0;
-                        final stockBajo = disp > 0 && disp <= 3;
+                        final backorderActual = disp < 0 ? -disp : 0;
+                        final excedeStock =
+                            !sinStock && _cantidadActual > disp;
+                        final stockBajo =
+                            !sinStock && !excedeStock && disp <= 3;
+
+                        final bgColor = (sinStock || excedeStock || stockBajo)
+                            ? AppTheme.statusPreparingBg
+                            : AppTheme.statusDeliveredBg;
+                        final fgColor = (sinStock || excedeStock || stockBajo)
+                            ? AppTheme.statusPreparingFg
+                            : AppTheme.statusDeliveredFg;
+
+                        final String tituloEstado;
+                        if (backorderActual > 0) {
+                          tituloEstado =
+                              'En backorder: $backorderActual pieza(s) vendidas sin stock · ${selected.porciones} porc. · ${selected.cantidadMunecos} muñ.';
+                        } else if (sinStock) {
+                          tituloEstado =
+                              'Sin stock (se registrará en backorder) · ${selected.porciones} porc. · ${selected.cantidadMunecos} muñ.';
+                        } else if (excedeStock) {
+                          final faltan = _cantidadActual - disp;
+                          tituloEstado =
+                              'Disponibles: $disp · $faltan pieza(s) irán a backorder';
+                        } else {
+                          tituloEstado =
+                              'Disponibles: $disp pieza(s) · ${selected.porciones} porc. · ${selected.cantidadMunecos} muñ.';
+                        }
 
                         return Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: sinStock
-                                ? const Color(0xFFFEE2E2)
-                                : (stockBajo
-                                    ? AppTheme.statusPreparingBg
-                                    : AppTheme.statusDeliveredBg),
+                            color: bgColor,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Row(
                             children: [
                               Icon(
-                                sinStock
-                                    ? Icons.warning_amber_rounded
+                                (sinStock || excedeStock)
+                                    ? Icons.schedule_rounded
                                     : Icons.inventory_2_outlined,
                                 size: 18,
-                                color: sinStock
-                                    ? const Color(0xFFDC2626)
-                                    : (stockBajo
-                                        ? AppTheme.statusPreparingFg
-                                        : AppTheme.statusDeliveredFg),
+                                color: fgColor,
                               ),
                               const SizedBox(width: 8),
                               Expanded(
@@ -970,28 +986,22 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      sinStock
-                                          ? 'Sin disponibilidad de "${selected.nombre}"'
-                                          : 'Disponibles: $disp pieza(s) · ${selected.porciones} porc. · ${selected.cantidadMunecos} muñ.',
+                                      tituloEstado,
                                       style: TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w700,
-                                        color: sinStock
-                                            ? const Color(0xFF991B1B)
-                                            : (stockBajo
-                                                ? AppTheme.statusPreparingFg
-                                                : AppTheme.statusDeliveredFg),
+                                        color: fgColor,
                                       ),
                                     ),
-                                    if (sinStock)
+                                    if (sinStock || excedeStock)
                                       const Text(
-                                        'Carga compras en Inventario para poder vender este tamaño.',
+                                        'Puedes levantar el pedido normalmente; se acumulará en el resumen de Backorder hasta surtir.',
                                         style: TextStyle(
                                           fontSize: 11.5,
-                                          color: Color(0xFF991B1B),
+                                          color: AppTheme.deepCocoa,
                                         ),
-                                      )
-                                    else if (costoCompra > 0)
+                                      ),
+                                    if (costoCompra > 0)
                                       Text(
                                         'Costo compra: ${AppFormatters.currency(costoCompra)} · Ganancia est.: ${AppFormatters.currency(_precioUnitarioActual - costoCompra)}/pz',
                                         style: const TextStyle(
@@ -1002,7 +1012,8 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                                   ],
                                 ),
                               ),
-                              if (sinStock && widget.onGoToInventario != null)
+                              if ((sinStock || excedeStock) &&
+                                  widget.onGoToInventario != null)
                                 TextButton(
                                   onPressed: widget.onGoToInventario,
                                   child: const Text('Surtir'),
@@ -1261,24 +1272,8 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                             ),
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              onPressed: () {
-                                final maxDisp = _selectedTamano != null
-                                    ? _disponibleRestantePara(
-                                        _selectedTamano!.id,
-                                      )
-                                    : 0;
-                                if (_cantidadActual >= maxDisp) {
-                                  showAppSnackBar(
-                                    context,
-                                    maxDisp <= 0
-                                        ? 'No hay disponibilidad en inventario para este tamaño'
-                                        : 'Solo hay $maxDisp pieza(s) disponibles',
-                                    isError: true,
-                                  );
-                                  return;
-                                }
-                                setState(() => _cantidadActual++);
-                              },
+                              onPressed: () =>
+                                  setState(() => _cantidadActual++),
                               icon: const Icon(Icons.add),
                             ),
                           ],
@@ -1327,15 +1322,19 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                   ),
                   const SizedBox(height: 12),
                   FilledButton.tonalIcon(
-                    onPressed: (_selectedTamano != null &&
-                            _disponibleRestantePara(_selectedTamano!.id) > 0)
-                        ? _agregarRosca
-                        : null,
-                    icon: const Icon(Icons.add_shopping_cart),
+                    onPressed: _selectedTamano != null ? _agregarRosca : null,
+                    icon: Icon(
+                      (_selectedTamano != null &&
+                              _disponibleRestantePara(_selectedTamano!.id) <
+                                  _cantidadActual)
+                          ? Icons.schedule_rounded
+                          : Icons.add_shopping_cart,
+                    ),
                     label: Text(
                       (_selectedTamano != null &&
-                              _disponibleRestantePara(_selectedTamano!.id) <= 0)
-                          ? 'Sin stock disponible'
+                              _disponibleRestantePara(_selectedTamano!.id) <
+                                  _cantidadActual)
+                          ? 'Agregar al pedido (Backorder)'
                           : 'Agregar rosca al pedido',
                     ),
                   ),

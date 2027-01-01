@@ -8,6 +8,7 @@ import 'package:moemroscas/main.dart';
 import 'package:moemroscas/models/compra_inventario.dart';
 import 'package:moemroscas/models/pedido.dart';
 import 'package:moemroscas/models/tamano_rosca.dart';
+import 'package:moemroscas/models/tipo_relleno.dart';
 import 'package:moemroscas/models/vendedor.dart';
 import 'package:moemroscas/screens/rellenos_screen.dart';
 import 'package:moemroscas/screens/seguimiento_screen.dart';
@@ -201,11 +202,11 @@ void main() {
       await tester.pumpWidget(MoemRoscasApp(repository: repo));
       await tester.pumpAndSettle();
 
-      // 1. En Pedido, sin compras cargadas debe marcar Sin stock
+      // 1. En Pedido, sin compras cargadas permite levantar en backorder e informa el estado
       await tester.tap(find.text('Pedido'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Sin disponibilidad'), findsOneWidget);
-      expect(find.text('Sin stock disponible'), findsOneWidget);
+      expect(find.textContaining('backorder'), findsWidgets);
+      expect(find.text('Agregar al pedido (Backorder)'), findsOneWidget);
 
       // 2. Ir a Inventario, desbloquear con clave y cargar compra de 5 roscas
       await tester.tap(find.text('Inventario'));
@@ -1179,6 +1180,7 @@ void main() {
       await tester.tap(find.text('Desbloquear Inventario'));
       await tester.pumpAndSettle();
       expect(find.text('Stock'), findsOneWidget);
+      expect(find.textContaining('Backorder'), findsWidgets);
       expect(find.text('Compras'), findsOneWidget);
       expect(find.text('Insumos'), findsOneWidget);
       expect(find.text('Ganancias'), findsOneWidget);
@@ -1333,6 +1335,131 @@ void main() {
       );
       expect(pdfCarta.length, greaterThan(500));
       expect(String.fromCharCodes(pdfCarta.take(4)), '%PDF');
+    },
+  );
+
+  testWidgets(
+    'Backorder: levantar pedidos sin stock, ver resumen de backorder y surtir compra',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repo = InMemoryRoscaRepository(seedInitialData: false);
+      final mediana = await repo.createTamano(
+        const TamanoRosca(
+          id: '',
+          nombre: 'Mediana',
+          porciones: 10,
+          cantidadMunecos: 5,
+          precioBase: 360,
+          precioCompra: 200,
+          orden: 1,
+        ),
+      );
+      await repo.createRelleno(
+        const TipoRelleno(
+          id: '',
+          nombre: 'Nutella',
+          precioExtra: 60,
+        ),
+      );
+
+      await tester.pumpWidget(MoemRoscasApp(repository: repo));
+      await tester.pumpAndSettle();
+
+      // 1. Levantar pedido de 3 roscas Medianas SIN tener stock cargado
+      await tester.tap(find.text('Pedido'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Agregar al pedido (Backorder)'), findsOneWidget);
+
+      // Subir cantidad a 3
+      await tester.tap(find.byIcon(Icons.add).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.add).first);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Agregar al pedido (Backorder)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Agregar al pedido (Backorder)'));
+      await tester.pumpAndSettle();
+
+      // Esperar a que desaparezca el SnackBar flotante
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+
+      final nombreField = find.widgetWithText(
+        TextFormField,
+        'Nombre del cliente *',
+      );
+      await tester.ensureVisible(nombreField);
+      await tester.pumpAndSettle();
+      await tester.enterText(nombreField, 'Carlos Méndez');
+
+      await tester.drag(
+        find.byKey(const Key('nuevo_pedido_scroll')),
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('nuevo_pedido_scroll')),
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
+      final registrarBtn = find.textContaining('Registrar pedido');
+      await tester.ensureVisible(registrarBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(registrarBtn);
+      await tester.pumpAndSettle();
+
+      // 2. Verificar cálculo en ResumenFinanciero: 3 piezas en backorder, $600 inversión est.
+      final resumenAntes = await repo.fetchResumenInventario();
+      expect(resumenAntes.disponiblesParaTamano(mediana.id), -3);
+      expect(resumenAntes.backorderParaTamano(mediana.id), 3);
+      expect(resumenAntes.totalRoscasBackorder, 3);
+      expect(resumenAntes.inversionEstimadaBackorder, 600);
+      expect(resumenAntes.desgloseBackorderPorRelleno.length, 1);
+      expect(
+        resumenAntes.desgloseBackorderPorRelleno.first.cantidadVendida,
+        3,
+      );
+
+      // 3. Entrar a Inventario -> Backorder y surtir las 3 piezas directamente
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Inventario'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('inventario_pin_field')),
+        AppSecurity.inventarioPin,
+      );
+      await tester.tap(find.text('Desbloquear Inventario'));
+      await tester.pumpAndSettle();
+
+      final backorderTab = find.descendant(
+        of: find.byType(TabBar),
+        matching: find.text('Backorder (3)'),
+      );
+      expect(backorderTab, findsOneWidget);
+      await tester.tap(backorderTab);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Resumen de Backorder'), findsOneWidget);
+      expect(find.text('Faltan 3 pz'), findsOneWidget);
+      expect(find.text('Surtir 3 pz'), findsOneWidget);
+
+      // Al tocar "Surtir 3 pz", la cantidad ya viene prellenada con 3
+      await tester.tap(find.text('Surtir 3 pz'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Registrar compra'));
+      await tester.pumpAndSettle();
+
+      // El backorder queda completamente cubierto
+      expect(find.text('Sin roscas en backorder'), findsOneWidget);
+      final resumenDespues = await repo.fetchResumenInventario();
+      expect(resumenDespues.totalRoscasBackorder, 0);
+      expect(resumenDespues.disponiblesParaTamano(mediana.id), 0);
     },
   );
 }

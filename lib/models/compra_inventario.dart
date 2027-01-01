@@ -123,12 +123,16 @@ class ResumenInventarioTamano {
 
   int get disponibles => compradas - vendidas;
   int get disponiblesNoNegativos => disponibles < 0 ? 0 : disponibles;
+  int get backorder => disponibles < 0 ? -disponibles : 0;
+  bool get enBackorder => backorder > 0;
   bool get tieneStock => disponibles > 0;
   bool get stockBajo => disponibles > 0 && disponibles <= 3;
 
   double get costoPromedioCompra => compradas > 0 && inversionCompras > 0
       ? inversionCompras / compradas
       : tamano.precioCompra;
+
+  double get inversionEstimadaBackorder => backorder * costoPromedioCompra;
 
   double get gananciaVentas =>
       ingresosVentas - costoVendido - comisionesVendidas;
@@ -141,6 +145,22 @@ class ResumenInventarioTamano {
 
   double get margenPorcentaje =>
       ingresosVentas > 0 ? (gananciaVentas / ingresosVentas) * 100 : 0;
+}
+
+class ResumenBackorderRelleno {
+  const ResumenBackorderRelleno({
+    required this.tamanoId,
+    required this.tamanoNombre,
+    required this.rellenoNombre,
+    required this.cantidadVendida,
+    required this.pedidosCount,
+  });
+
+  final String tamanoId;
+  final String tamanoNombre;
+  final String rellenoNombre;
+  final int cantidadVendida;
+  final int pedidosCount;
 }
 
 class ResumenFinanciero {
@@ -191,6 +211,73 @@ class ResumenFinanciero {
 
   int get totalRoscasDisponibles =>
       porTamano.fold<int>(0, (sum, r) => sum + r.disponiblesNoNegativos);
+
+  int get totalRoscasBackorder =>
+      porTamano.fold<int>(0, (sum, r) => sum + r.backorder);
+
+  bool get tieneBackorder => totalRoscasBackorder > 0;
+
+  List<ResumenInventarioTamano> get tamanosEnBackorder =>
+      porTamano.where((r) => r.enBackorder).toList();
+
+  double get inversionEstimadaBackorder =>
+      porTamano.fold<double>(0, (sum, r) => sum + r.inversionEstimadaBackorder);
+
+  int backorderParaTamano(String tamanoId) =>
+      resumenParaTamano(tamanoId)?.backorder ?? 0;
+
+  /// Desglose por tamaño y relleno de las roscas vendidas en tamaños que
+  /// actualmente presentan backorder (para planeación de compra y producción).
+  List<ResumenBackorderRelleno> get desgloseBackorderPorRelleno {
+    final backorderIds = {
+      for (final r in tamanosEnBackorder) r.tamano.id,
+    };
+    if (backorderIds.isEmpty) return const [];
+
+    final qtyMap = <String, int>{};
+    final pedidosSetMap = <String, Set<String>>{};
+    final metaMap = <String, ({String tamanoId, String tamanoNombre, String rellenoNombre})>{};
+
+    for (final pedido in pedidos) {
+      for (final item in pedido.items) {
+        final tId = item.tamanoId;
+        if (tId == null || !backorderIds.contains(tId)) continue;
+        final relleno = item.rellenoNombre.trim().isEmpty
+            ? 'Sin relleno (Tradicional)'
+            : item.rellenoNombre.trim();
+        final key = '$tId||${relleno.toLowerCase()}';
+        qtyMap[key] = (qtyMap[key] ?? 0) + item.cantidad;
+        pedidosSetMap.putIfAbsent(key, () => <String>{}).add(pedido.id);
+        metaMap.putIfAbsent(
+          key,
+          () => (
+            tamanoId: tId,
+            tamanoNombre: item.tamanoNombre,
+            rellenoNombre: relleno,
+          ),
+        );
+      }
+    }
+
+    final list = metaMap.entries.map((entry) {
+      final key = entry.key;
+      final meta = entry.value;
+      return ResumenBackorderRelleno(
+        tamanoId: meta.tamanoId,
+        tamanoNombre: meta.tamanoNombre,
+        rellenoNombre: meta.rellenoNombre,
+        cantidadVendida: qtyMap[key] ?? 0,
+        pedidosCount: pedidosSetMap[key]?.length ?? 0,
+      );
+    }).toList();
+
+    list.sort((a, b) {
+      final cmpTam = a.tamanoNombre.compareTo(b.tamanoNombre);
+      if (cmpTam != 0) return cmpTam;
+      return b.cantidadVendida.compareTo(a.cantidadVendida);
+    });
+    return list;
+  }
 
   /// Margen sobre ventas antes de descontar gastos en insumos.
   double get gananciaAntesDeInsumos =>
