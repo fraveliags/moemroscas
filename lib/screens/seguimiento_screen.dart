@@ -1665,33 +1665,6 @@ class _PedidoDetailSheetState extends State<_PedidoDetailSheet> {
                         ),
                       ],
                     ),
-                    if (p.costoTotal > 0) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'Costo / Ganancia',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: Color(0xFF7A6354),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${AppFormatters.currency(p.costoTotal)} · ${AppFormatters.currency(p.gananciaEstimada)}',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: p.gananciaEstimada >= 0
-                                  ? AppTheme.statusDeliveredFg
-                                  : const Color(0xFFDC2626),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
                     SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Liquidado / Pagado completo'),

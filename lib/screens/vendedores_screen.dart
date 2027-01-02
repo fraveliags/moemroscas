@@ -5,6 +5,7 @@ import '../models/vendedor.dart';
 import '../services/rosca_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/admin_pin_lock_view.dart';
 import '../widgets/common_widgets.dart';
 
 class VendedoresScreen extends StatefulWidget {
@@ -13,11 +14,13 @@ class VendedoresScreen extends StatefulWidget {
     required this.repository,
     required this.refreshVersion,
     required this.onVendedoresChanged,
+    this.isActive = true,
   });
 
   final RoscaRepository repository;
   final int refreshVersion;
   final VoidCallback onVendedoresChanged;
+  final bool isActive;
 
   @override
   State<VendedoresScreen> createState() => _VendedoresScreenState();
@@ -27,6 +30,7 @@ class _VendedoresScreenState extends State<VendedoresScreen> {
   List<ResumenVendedor> _resumenes = [];
   bool _loading = true;
   String? _error;
+  bool _unlocked = false;
 
   @override
   void initState() {
@@ -37,9 +41,18 @@ class _VendedoresScreenState extends State<VendedoresScreen> {
   @override
   void didUpdateWidget(covariant VendedoresScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive && !widget.isActive && _unlocked) {
+      setState(() => _unlocked = false);
+    }
     if (oldWidget.refreshVersion != widget.refreshVersion) {
       _load();
     }
+  }
+
+  void _lock() {
+    FocusScope.of(context).unfocus();
+    setState(() => _unlocked = false);
+    showAppSnackBar(context, 'Módulo de Vendedores bloqueado');
   }
 
   Future<void> _load() async {
@@ -170,10 +183,30 @@ class _VendedoresScreenState extends State<VendedoresScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_unlocked) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Vendedores'),
+        ),
+        body: AdminPinLockView(
+          fieldKey: const Key('vendedores_pin_field'),
+          subtitle:
+              'Ingresa la clave de administrador para consultar y administrar vendedores, ventas y comisiones.',
+          buttonLabel: 'Desbloquear Vendedores',
+          onUnlocked: () => setState(() => _unlocked = true),
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Vendedores'),
         actions: [
+          IconButton(
+            tooltip: 'Bloquear vendedores',
+            onPressed: _lock,
+            icon: const Icon(Icons.lock_outline_rounded),
+          ),
           IconButton(
             tooltip: 'Actualizar',
             onPressed: _load,

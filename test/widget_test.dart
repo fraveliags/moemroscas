@@ -61,8 +61,15 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
 
-    // 3. Módulo de Catálogo -> Tamaños: agregar nuevo tamaño "Familiar Extra"
+    // 3. Módulo de Catálogo -> desbloquear con clave -> Tamaños: agregar "Familiar Extra"
     await tester.tap(find.text('Catálogo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Acceso restringido'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('catalogo_pin_field')),
+      AppSecurity.adminPin,
+    );
+    await tester.tap(find.text('Desbloquear Catálogo'));
     await tester.pumpAndSettle();
     expect(find.text('Tamaños'), findsOneWidget);
 
@@ -319,8 +326,15 @@ void main() {
       await tester.pumpWidget(MoemRoscasApp(repository: repo));
       await tester.pumpAndSettle();
 
-      // 1. Dar de alta vendedor "Pedro Vargas"
+      // 1. Dar de alta vendedor "Pedro Vargas" (desbloqueando Vendedores)
       await tester.tap(find.text('Vendedores'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('vendedores_pin_field')),
+        AppSecurity.adminPin,
+      );
+      await tester.tap(find.text('Desbloquear Vendedores'));
       await tester.pumpAndSettle();
       expect(find.text('Aún no hay vendedores registrados'), findsOneWidget);
 
@@ -387,6 +401,12 @@ void main() {
       expect(find.text('Pedro Vargas'), findsOneWidget);
 
       await tester.tap(find.text('Vendedores'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('vendedores_pin_field')),
+        AppSecurity.adminPin,
+      );
+      await tester.tap(find.text('Desbloquear Vendedores'));
       await tester.pumpAndSettle();
       expect(find.text('\$60.00'), findsWidgets);
       expect(find.text('\$720.00'), findsWidgets);
@@ -1460,6 +1480,89 @@ void main() {
       final resumenDespues = await repo.fetchResumenInventario();
       expect(resumenDespues.totalRoscasBackorder, 0);
       expect(resumenDespues.disponiblesParaTamano(mediana.id), 0);
+    },
+  );
+
+  testWidgets(
+    'Seguridad: Vendedores y Catálogo piden clave y Pedidos oculta costo de compra y ganancia',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repo = InMemoryRoscaRepository(seedInitialData: true);
+      await tester.pumpWidget(MoemRoscasApp(repository: repo));
+      await tester.pumpAndSettle();
+
+      // 1. En Nuevo Pedido NO se muestra costo de compra ni ganancia estimada
+      await tester.tap(find.text('Pedido'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Costo compra:'), findsNothing);
+      expect(find.textContaining('Ganancia est.'), findsNothing);
+      expect(find.text('Ganancia estimada del pedido'), findsNothing);
+
+      // Agregar una rosca y bajar hasta el resumen de pago: tampoco aparece Ganancia estimada
+      final agregarBtn = find.text('Agregar rosca al pedido');
+      await tester.ensureVisible(agregarBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(agregarBtn);
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('nuevo_pedido_scroll')),
+        const Offset(0, -1200),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Ganancia estimada del pedido'), findsNothing);
+
+      // 2. Vendedores bloqueado inicialmente, rechaza clave incorrecta, desbloquea y auto-bloquea al salir
+      await tester.tap(find.text('Vendedores'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      expect(find.text('Nuevo vendedor'), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('vendedores_pin_field')),
+        '9999',
+      );
+      await tester.tap(find.text('Desbloquear Vendedores'));
+      await tester.pumpAndSettle();
+      expect(find.text('Clave incorrecta. Intenta de nuevo.'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('vendedores_pin_field')),
+        AppSecurity.adminPin,
+      );
+      await tester.tap(find.text('Desbloquear Vendedores'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nuevo vendedor'), findsOneWidget);
+
+      // Bloqueo manual con candado
+      await tester.tap(find.byTooltip('Bloquear vendedores'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+
+      // 3. Catálogo bloqueado inicialmente, desbloquea con clave y se bloquea al salir
+      await tester.tap(find.text('Catálogo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      expect(find.text('Tamaños'), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('catalogo_pin_field')),
+        AppSecurity.adminPin,
+      );
+      await tester.tap(find.text('Desbloquear Catálogo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tamaños'), findsOneWidget);
+      expect(find.text('Rellenos'), findsOneWidget);
+
+      // Al salir a Seguimiento y volver, Catálogo se bloquea automáticamente
+      await tester.tap(find.text('Seguimiento'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Catálogo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Acceso restringido'), findsOneWidget);
+      expect(find.text('Tamaños'), findsNothing);
     },
   );
 }

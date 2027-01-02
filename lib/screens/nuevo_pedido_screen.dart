@@ -292,16 +292,9 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
 
   double get _totalPedido => _subtotalRoscas + _costoEnvioValor;
 
-  double get _costoTotalPedido =>
-      _items.fold<double>(0, (sum, item) => sum + item.costoTotal);
-
   double get _comisionTotalPedido => _selectedVendedor == null
       ? 0
       : _items.fold<double>(0, (sum, item) => sum + item.comisionTotal);
-
-  /// El costo de envío se entrega íntegro al vendedor que lleve el pedido en ruta.
-  double get _gananciaEstimadaPedido =>
-      _subtotalRoscas - _costoTotalPedido - _comisionTotalPedido;
 
   double get _anticipoValor {
     if (_pagado) return _totalPedido;
@@ -934,7 +927,6 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                       builder: (context) {
                         final selected = _selectedTamano!;
                         final disp = _disponibleRestantePara(selected.id);
-                        final costoCompra = _costoCompraPara(selected.id);
                         final sinStock = disp <= 0;
                         final backorderActual = disp < 0 ? -disp : 0;
                         final excedeStock =
@@ -997,14 +989,6 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                                       const Text(
                                         'Puedes levantar el pedido normalmente; se acumulará en el resumen de Backorder hasta surtir.',
                                         style: TextStyle(
-                                          fontSize: 11.5,
-                                          color: AppTheme.deepCocoa,
-                                        ),
-                                      ),
-                                    if (costoCompra > 0)
-                                      Text(
-                                        'Costo compra: ${AppFormatters.currency(costoCompra)} · Ganancia est.: ${AppFormatters.currency(_precioUnitarioActual - costoCompra)}/pz',
-                                        style: const TextStyle(
                                           fontSize: 11.5,
                                           color: AppTheme.deepCocoa,
                                         ),
@@ -1997,19 +1981,6 @@ class _NuevoPedidoScreenState extends State<NuevoPedidoScreen> {
                             label: 'Comisión (${_selectedVendedor!.nombre})',
                             value: AppFormatters.currency(_comisionTotalPedido),
                             highlightColor: AppTheme.primaryGold,
-                          ),
-                        ],
-                        if (_costoTotalPedido > 0 ||
-                            _comisionTotalPedido > 0) ...[
-                          const SizedBox(height: 4),
-                          _PaymentRow(
-                            label: 'Ganancia estimada del pedido',
-                            value: AppFormatters.currency(
-                              _gananciaEstimadaPedido,
-                            ),
-                            highlightColor: _gananciaEstimadaPedido >= 0
-                                ? AppTheme.statusDeliveredFg
-                                : const Color(0xFFDC2626),
                           ),
                         ],
                       ],

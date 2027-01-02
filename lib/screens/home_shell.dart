@@ -187,10 +187,12 @@ class _HomeShellState extends State<HomeShell> {
           VendedoresScreen(
             repository: widget.repository,
             refreshVersion: _vendedoresVersion,
+            isActive: _selectedIndex == 3,
             onVendedoresChanged: _handleVendedoresChanged,
           ),
           CatalogoScreen(
             repository: widget.repository,
+            isActive: _selectedIndex == 4,
             onCatalogChanged: _handleCatalogChanged,
           ),
         ],

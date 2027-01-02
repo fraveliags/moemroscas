@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../config/app_security.dart';
 import '../models/compra_inventario.dart';
 import '../models/gasto_insumo.dart';
 import '../models/tamano_rosca.dart';
@@ -9,6 +8,7 @@ import '../models/vendedor.dart';
 import '../services/rosca_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/admin_pin_lock_view.dart';
 import '../widgets/common_widgets.dart';
 import 'gastos_insumos_screen.dart';
 
@@ -36,9 +36,6 @@ class _InventarioScreenState extends State<InventarioScreen>
   bool _loading = true;
   String? _error;
   bool _inventarioUnlocked = false;
-  bool _obscurePin = true;
-  String? _pinError;
-  final _pinCtrl = TextEditingController();
   late final TabController _tabController;
 
   @override
@@ -55,7 +52,6 @@ class _InventarioScreenState extends State<InventarioScreen>
 
   @override
   void dispose() {
-    _pinCtrl.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -64,42 +60,17 @@ class _InventarioScreenState extends State<InventarioScreen>
   void didUpdateWidget(covariant InventarioScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isActive && !widget.isActive && _inventarioUnlocked) {
-      setState(_resetInventarioLockState);
+      setState(() => _inventarioUnlocked = false);
     }
     if (oldWidget.refreshVersion != widget.refreshVersion) {
       _load();
     }
   }
 
-  void _resetInventarioLockState() {
-    _inventarioUnlocked = false;
-    _obscurePin = true;
-    _pinError = null;
-    _pinCtrl.clear();
-  }
-
   void _lockInventario() {
     FocusScope.of(context).unfocus();
-    setState(_resetInventarioLockState);
+    setState(() => _inventarioUnlocked = false);
     showAppSnackBar(context, 'Módulo de Inventario bloqueado');
-  }
-
-  void _tryUnlockInventario() {
-    final entered = _pinCtrl.text.trim();
-    if (entered.isEmpty) {
-      setState(() => _pinError = 'Ingresa la clave de acceso.');
-      return;
-    }
-    if (AppSecurity.validateInventarioPin(entered)) {
-      FocusScope.of(context).unfocus();
-      setState(() {
-        _inventarioUnlocked = true;
-        _pinError = null;
-        _pinCtrl.clear();
-      });
-    } else {
-      setState(() => _pinError = 'Clave incorrecta. Intenta de nuevo.');
-    }
   }
 
   Future<void> _load() async {
@@ -222,7 +193,13 @@ class _InventarioScreenState extends State<InventarioScreen>
         appBar: AppBar(
           title: const Text('Inventario y Ganancias'),
         ),
-        body: _buildInventarioLockedView(),
+        body: AdminPinLockView(
+          fieldKey: const Key('inventario_pin_field'),
+          subtitle:
+              'Ingresa la clave de administrador para consultar y administrar inventario, backorder, compras, insumos y ganancias.',
+          buttonLabel: 'Desbloquear Inventario',
+          onUnlocked: () => setState(() => _inventarioUnlocked = true),
+        ),
       );
     }
 
@@ -308,100 +285,6 @@ class _InventarioScreenState extends State<InventarioScreen>
           ),
           _buildDataTab((resumen) => _buildGananciasSlivers(resumen)),
         ],
-      ),
-    );
-  }
-
-  Widget _buildInventarioLockedView() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 64,
-                      height: 64,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primaryGold.withValues(alpha: 0.14),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.lock_outline_rounded,
-                        size: 32,
-                        color: AppTheme.primaryGold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Acceso restringido',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.deepCocoa,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Ingresa la clave de administrador para consultar y administrar inventario, compras, insumos y ganancias.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: Color(0xFF7A6354),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    key: const Key('inventario_pin_field'),
-                    controller: _pinCtrl,
-                    obscureText: _obscurePin,
-                    keyboardType: AppSecurity.isNumericPin
-                        ? TextInputType.number
-                        : TextInputType.visiblePassword,
-                    textInputAction: TextInputAction.done,
-                    onChanged: (_) {
-                      if (_pinError != null) {
-                        setState(() => _pinError = null);
-                      }
-                    },
-                    onSubmitted: (_) => _tryUnlockInventario(),
-                    decoration: InputDecoration(
-                      labelText: 'Clave de acceso',
-                      prefixIcon: const Icon(Icons.key_rounded),
-                      errorText: _pinError,
-                      suffixIcon: IconButton(
-                        tooltip: _obscurePin ? 'Mostrar clave' : 'Ocultar clave',
-                        onPressed: () {
-                          setState(() => _obscurePin = !_obscurePin);
-                        },
-                        icon: Icon(
-                          _obscurePin
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: _tryUnlockInventario,
-                    icon: const Icon(Icons.lock_open_rounded),
-                    label: const Text('Desbloquear Inventario'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }
